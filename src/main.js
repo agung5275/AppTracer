@@ -616,14 +616,40 @@ function loadWorkoutSessionForCurrentDate() {
   if (titleEl) titleEl.textContent = workoutSessions[currentSessionKey].title || 'Sesi Latihan';
   renderExercises(); renderSummary(); renderHomeDashboard();
 }
+function computeExerciseVolume(ex) {
+  let vol = 0, setsCount = 0;
+  (ex.sets || []).forEach((s) => {
+    if (s.type === 'dropset' || s.type === 'pyramid') {
+      setsCount++;
+      (s.subs || []).forEach((sub) => { vol += (Number(sub.beban) || 0) * (Number(sub.reps) || 0); });
+    } else {
+      setsCount++;
+      vol += (Number(s.beban) || 0) * (Number(s.reps) || 0);
+    }
+  });
+  return { vol, setsCount };
+}
+
 function renderSummary() {
+  let totalVol = 0, totalSets = 0;
+  exercises.forEach((ex) => {
+    const { vol, setsCount } = computeExerciseVolume(ex);
+    totalVol += vol;
+    totalSets += setsCount;
+  });
+  const volEl = document.getElementById('woTotalVolume');
+  const setsEl = document.getElementById('woTotalSets');
+  if (volEl) volEl.textContent = fmt(Math.round(totalVol));
+  if (setsEl) setsEl.textContent = totalSets;
+
   document.getElementById('summaryStrip').innerHTML = exercises.length
-    ? exercises.map((ex) =>
-        `<button class="summary-pill${ex.sets.length ? ' done' : ''}" data-target="${ex.id}">
+    ? exercises.map((ex) => {
+        const { vol } = computeExerciseVolume(ex);
+        return `<button class="summary-pill${ex.sets.length ? ' done' : ''}" data-target="${ex.id}">
           <div class="spname">${esc(ex.name || 'Tanpa nama')}</div>
-          <div class="spstate">${ex.sets.length ? ex.sets.length + ' set · selesai' : 'Belum dicatat'}</div>
-        </button>`
-      ).join('')
+          <div class="spstate">${ex.sets.length ? `${ex.sets.length} set · ${fmt(Math.round(vol))} kg` : 'Belum dicatat'}</div>
+        </button>`;
+      }).join('')
     : '<div style="font-size:12px; color:var(--text-3); padding:6px 2px;">Belum ada exercise tanggal ini.</div>';
 }
 function updateExerciseHistoryFor(ex) {
@@ -675,11 +701,19 @@ function renderExercises() {
         <input class="set-input mono" type="number" data-idx="${i}" data-field="rpe" value="${s.rpe}">
         <button class="set-rm-btn" data-action="rmset" data-idx="${i}">×</button></div>`;
     }).join('');
-    return `<div class="exercise-block" data-id="${ex.id}">
+    const { vol } = computeExerciseVolume(ex);
+    return `<div class="exercise-block exercise-card" data-id="${ex.id}">
       <div class="ex-head">
         <div style="flex:1; min-width:0;">
           <input class="ex-name-input" data-field="name" value="${esc(ex.name)}" placeholder="Nama exercise">
-          <input class="ex-sub-input" data-field="sub" value="${esc(ex.sub)}" placeholder="cth: barbell, flat">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:2px;">
+            <input class="ex-sub-input" style="flex:1; min-width:90px;" data-field="sub" value="${esc(ex.sub)}" placeholder="cth: barbell, flat">
+            ${vol > 0 ? `<span class="mono" style="font-size:10px; color:var(--orange-hi);">Vol: ${fmt(Math.round(vol))} kg</span>` : ''}
+          </div>
+        </div>
+        <div class="ex-quick-steppers" title="Ubah cepat beban set">
+          <button class="ex-step-btn" data-action="stepkg" data-delta="-2.5">-2.5</button>
+          <button class="ex-step-btn" data-action="stepkg" data-delta="2.5">+2.5</button>
         </div>
         <span class="set-count-pill">${ex.sets.length} set</span>
         <button class="ex-del-btn" data-action="rmex">×</button>
@@ -695,6 +729,20 @@ function renderExercises() {
 document.getElementById('exerciseGrid').addEventListener('click', (e) => {
   const block = e.target.closest('.exercise-block'); if (!block) return;
   const ex = exercises.find((x) => x.id === block.dataset.id); if (!ex) return;
+  const stepBtn = e.target.closest('[data-action="stepkg"]');
+  if (stepBtn) {
+    hapticTap('light');
+    const delta = parseFloat(stepBtn.dataset.delta || '2.5');
+    if (!ex.sets.length) ex.sets.push({ type: 'regular', reps: 10, beban: Math.max(0, delta), rpe: 7 });
+    else {
+      ex.sets.forEach((s) => {
+        if (s.type === 'dropset' || s.type === 'pyramid') (s.subs || []).forEach((sub) => { sub.beban = Math.max(0, Math.round(((Number(sub.beban) || 0) + delta) * 2) / 2); });
+        else s.beban = Math.max(0, Math.round(((Number(s.beban) || 0) + delta) * 2) / 2);
+      });
+    }
+    updateExerciseHistoryFor(ex); renderExercises(); renderSummary(); renderHomeDashboard(); scheduleChartsRender(); saveState();
+    return;
+  }
   if (e.target.closest('[data-action="addset"]')) { hapticTap('light'); ex.sets.push({ type: 'regular', reps: 0, beban: 0, rpe: 0 }); renderExercises(); renderSummary(); renderHomeDashboard(); saveState(); return; }
   if (e.target.closest('[data-action="adddropset"]')) { hapticTap('light'); ex.sets.push({ type: 'dropset', subs: [{ reps: 0, beban: 0, rpe: 0 }, { reps: 0, beban: 0, rpe: 0 }, { reps: 0, beban: 0, rpe: 0 }] }); renderExercises(); renderSummary(); renderHomeDashboard(); saveState(); return; }
   if (e.target.closest('[data-action="addsub"]')) { ex.sets[parseInt(e.target.closest('[data-action="addsub"]').dataset.idx, 10)].subs.push({ reps: 0, beban: 0, rpe: 0 }); renderExercises(); saveState(); return; }
@@ -764,7 +812,7 @@ function updateStravaUIStatus() {
     ? (ath ? `Terhubung: ${ath.firstname || ''} ${ath.lastname || ''}` : 'Akun Strava Terhubung')
     : 'Belum terhubung ke Strava';
   document.getElementById('stravaAthleteSub').textContent = connected
-    ? 'Aktivitas dari jam smartwatch (Mibro/Garmin/dll) yang masuk Strava bisa ditarik otomatis ke Velox lengkap dengan HR & split pace.'
+    ? 'Aktivitas dari jam smartwatch (Garmin/Coros/Smartwatch) yang masuk Strava bisa ditarik otomatis ke Velox lengkap dengan HR & split pace.'
     : 'Smartwatch tetap konek ke Strava seperti biasa—Velox menarik HR, split pace & rute dari Strava sekaligus bisa upload rute GPS HP.';
 
   document.getElementById('stravaSyncNowBtn').style.display = connected ? 'flex' : 'none';
@@ -986,7 +1034,44 @@ function initGpsModule() {
   });
 }
 
-makeExclusive(document.getElementById('gpsSportSwitch'), (sport) => { if (gpsTracker) gpsTracker.sport = sport; });
+makeExclusive(document.getElementById('gpsSportSwitch'), (sport) => {
+  if (gpsTracker) gpsTracker.sport = sport;
+  const rtWrap = document.getElementById('runTypePills');
+  if (rtWrap) rtWrap.style.display = sport === 'Run' ? 'flex' : 'none';
+});
+
+const RUN_TYPE_HINTS = {
+  'Easy Run': 'Target: Pace santai Z2 (bisa ngobrol)',
+  'Tempo': 'Target: Threshold stabil Z3–Z4',
+  'Interval': 'Mode Interval · Tekan tombol Lap tiap repetisi',
+  'Long Run': 'Target: Endurance jarak jauh stabil',
+  'Recovery': 'Target: Jogging ringan pemulihan Z1–Z2',
+  'Race': 'Mode Race · Performa maksimal & auto-split'
+};
+const runTypePillsEl = document.getElementById('runTypePills');
+if (runTypePillsEl) {
+  runTypePillsEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-runtype]');
+    if (!btn) return;
+    hapticTap('light');
+    runTypePillsEl.querySelectorAll('.run-type-pill').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const rt = btn.dataset.runtype || 'Easy Run';
+    if (gpsTracker) gpsTracker.runType = rt;
+    const lbl = document.getElementById('gpsTargetRunLbl');
+    if (lbl) lbl.textContent = RUN_TYPE_HINTS[rt] || `Mode: ${rt}`;
+  });
+}
+
+const gpsLapBtnEl = document.getElementById('gpsLapBtn');
+if (gpsLapBtnEl) {
+  gpsLapBtnEl.addEventListener('click', () => {
+    if (!gpsTracker || gpsTracker.state !== 'running') return;
+    hapticTap('medium');
+    const ok = gpsTracker.markLap();
+    showToast(ok ? '✓ Lap interval dicatat!' : 'Lari minimal 20 meter untuk catat Lap');
+  });
+}
 
 document.getElementById('gpsStartBtn').addEventListener('click', async () => {
   try {
@@ -1164,6 +1249,76 @@ document.getElementById('rdGpxBtn').addEventListener('click', async () => {
   if (!currentDetailSession) return;
   await exportTextFileNative(`velox-${currentDetailSession.id}.gpx`, buildGpxXml(currentDetailSession), 'application/gpx+xml');
   showToast('✓ File .GPX siap dibagikan');
+});
+
+/* Share Activity Photo Card */
+let currentShareTemplate = 'solar';
+let currentShareBgPhoto = null;
+let currentShareDataUrl = null;
+
+async function refreshShareCardPreview() {
+  if (!currentDetailSession) return;
+  const imgEl = document.getElementById('sharePreviewImg');
+  imgEl.style.opacity = '0.5';
+  try {
+    currentShareDataUrl = await generateActivityShareCard(currentDetailSession, {
+      template: currentShareTemplate,
+      bgImageUrl: currentShareBgPhoto
+    });
+    imgEl.src = currentShareDataUrl;
+  } catch (err) {
+    showToast('Gagal membuat kartu foto');
+  }
+  imgEl.style.opacity = '1';
+}
+
+const rdShareBtnEl = document.getElementById('rdShareBtn');
+if (rdShareBtnEl) {
+  rdShareBtnEl.addEventListener('click', async () => {
+    if (!currentDetailSession) return;
+    hapticTap('light');
+    document.getElementById('shareCardModal').classList.add('show');
+    await refreshShareCardPreview();
+  });
+}
+document.getElementById('shareCardClose').addEventListener('click', () => document.getElementById('shareCardModal').classList.remove('show'));
+document.getElementById('shareCardModal').addEventListener('click', (e) => { if (e.target.id === 'shareCardModal') document.getElementById('shareCardModal').classList.remove('show'); });
+document.getElementById('shareTplPills').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-tpl]');
+  if (!btn) return;
+  hapticTap('light');
+  document.querySelectorAll('#shareTplPills .share-tpl-btn').forEach((b) => b.classList.remove('active'));
+  btn.classList.add('active');
+  currentShareTemplate = btn.dataset.tpl || 'solar';
+  document.getElementById('sharePhotoPickWrap').style.display = currentShareTemplate === 'photo' ? 'block' : 'none';
+  await refreshShareCardPreview();
+});
+document.getElementById('sharePhotoPickBtn').addEventListener('click', () => document.getElementById('sharePhotoInput').click());
+document.getElementById('sharePhotoInput').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = async () => {
+    currentShareBgPhoto = r.result;
+    await refreshShareCardPreview();
+  };
+  r.readAsDataURL(f);
+});
+document.getElementById('shareDownloadBtn').addEventListener('click', async () => {
+  if (!currentShareDataUrl) await refreshShareCardPreview();
+  if (!currentShareDataUrl) return;
+  const a = document.createElement('a');
+  a.href = currentShareDataUrl;
+  a.download = `velox-run-${Date.now()}.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast('✓ Gambar PNG disimpan');
+});
+document.getElementById('shareNativeBtn').addEventListener('click', async () => {
+  if (!currentShareDataUrl) await refreshShareCardPreview();
+  if (!currentShareDataUrl) return;
+  await shareImageDataUrlNative(`velox-run-${Date.now()}.png`, currentShareDataUrl);
 });
 document.getElementById('rdStravaBtn').addEventListener('click', async () => {
   if (!currentDetailSession) return;
@@ -1491,8 +1646,8 @@ function renderHeatmapAndBento() {
   hm.innerHTML = colsHtml;
 
   const st = computeStreakStats();
-  document.getElementById('bentoStreak').textContent = st.curStreak;
-  document.getElementById('bentoBestStreak').textContent = `Terbaik: ${st.bestStreak} hari`;
+  document.getElementById('bentoStreak').textContent = `${st.curStreak} mgg`;
+  document.getElementById('bentoBestStreak').textContent = `Terbaik: ${st.bestStreak} minggu`;
   const allKeys = new Set([...Object.keys(dailyLogs), ...Object.keys(workoutSessions)]);
   let checkIns = 0; allKeys.forEach((k) => { if (dailyLogHasData(k)) checkIns++; });
   document.getElementById('bentoTotalCheckins').textContent = checkIns;
@@ -1803,15 +1958,29 @@ function toMin(t) { const [h, m] = t.split(':').map(Number); return h * 60 + m; 
 function toTime(mins) { mins = ((mins % 1440) + 1440) % 1440; return pad2(Math.floor(mins / 60)) + ':' + pad2(mins % 60); }
 function renderSchedule() {
   schedule.sort((a, b) => toMin(a.start) - toMin(b.start));
+  if (!schedule.length) {
+    document.getElementById('schedList').innerHTML = '<div class="card card-tight" style="color:var(--text-3); font-size:12px; text-align:center;">Belum ada agenda hari ini. Tambahkan jadwal di samping/bawah.</div>';
+    return;
+  }
   document.getElementById('schedList').innerHTML = schedule.map((s, i) =>
-    `<div class="sched-item" data-idx="${i}"><button class="sched-check${s.done ? ' done' : ''}" data-action="toggle">${s.done ? '✓' : ''}</button>
-      <div class="sched-body"><div class="sched-time">${s.start} – ${s.end}</div><div class="sched-title${s.done ? ' done' : ''}">${esc(s.title)}</div></div>
-      <span class="sched-cat ${s.cat}">${s.cat}</span><button class="sched-rm" data-action="remove">×</button></div>`
+    `<div class="sched-tl-item ${esc(s.cat)}${s.done ? ' done' : ''}" data-idx="${i}">
+      <div class="sched-tl-time">${esc(s.start)}<div style="font-size:9.5px; color:var(--text-3); font-weight:500;">${esc(s.end)}</div></div>
+      <div class="sched-tl-rail"><div class="sched-tl-dot"></div><div class="sched-tl-line"></div></div>
+      <div class="sched-tl-card">
+        <button class="sched-check${s.done ? ' done' : ''}" data-action="toggle">${s.done ? '✓' : ''}</button>
+        <div class="sched-body" style="flex:1; min-width:0;">
+          <div class="sched-title${s.done ? ' done' : ''}" style="font-weight:600;">${esc(s.title)}</div>
+          <div style="font-size:10.5px; color:var(--text-3); font-family:var(--font-mono);">${esc(s.start)} – ${esc(s.end)}</div>
+        </div>
+        <span class="sched-cat ${esc(s.cat)}">${esc(s.cat)}</span>
+        <button class="sched-rm" data-action="remove">×</button>
+      </div>
+    </div>`
   ).join('');
   syncScheduledAlarms(schedule, cardioSettings.reminder);
 }
 document.getElementById('schedList').addEventListener('click', (e) => {
-  const it = e.target.closest('.sched-item'); if (!it) return; const i = parseInt(it.dataset.idx, 10);
+  const it = e.target.closest('.sched-tl-item, .sched-item'); if (!it) return; const i = parseInt(it.dataset.idx, 10);
   if (e.target.closest('[data-action="toggle"]')) { hapticTap('light'); schedule[i].done = !schedule[i].done; renderSchedule(); renderHomeDashboard(); saveState(); }
   if (e.target.closest('[data-action="remove"]')) { schedule.splice(i, 1); renderSchedule(); renderHomeDashboard(); saveState(); }
 });
@@ -1863,7 +2032,7 @@ function fullStateObject() {
   return {
     workoutSessions, exSeq, weekPlan: weekPlan.map((w) => ({ day: w.day, plan: w.plan })),
     schedule, selectedDateKey: keyFromDate(selectedDate), dailyLogs, exerciseHistory, exerciseTargets,
-    cardioTargets, cardioSettings, chatHistory, uiState, aiSettings, gpsSessions, stravaSettings
+    cardioTargets, cardioSettings, appSettings, chatHistory, uiState, aiSettings, gpsSessions, stravaSettings
   };
 }
 document.getElementById('exportDataBtn').addEventListener('click', async () => {
@@ -1903,7 +2072,7 @@ function renderChatHistory() {
     if (m.role === 'ai') {
       html += `<div class="bubble-row ai" data-idx="${idx}"><div class="bubble ai"><div class="bubble-ai-head"><div class="bubble-ai-badge"><i class="ph-fill ph-sparkle"></i> VELOX COACH</div>
         <div class="bubble-actions"><button class="msg-action-btn" data-action="copy" data-idx="${idx}"><i class="ph-bold ph-copy"></i></button><button class="msg-action-btn" data-action="delete" data-idx="${idx}"><i class="ph-bold ph-trash"></i></button></div></div>
-        <div class="bubble-text">${m.text}</div></div><div class="bubble-time">${chatTimeLabel(ts)}</div></div>`;
+        <div class="bubble-text">${renderMarkdown(m.text)}</div></div><div class="bubble-time">${chatTimeLabel(ts)}</div></div>`;
     } else {
       html += `<div class="bubble-row user" data-idx="${idx}"><div class="bubble user">${m.photo ? `<div class="bubble-photo-wrap"><img src="${m.photo}" class="bubble-photo" alt="Foto"></div>` : ''}${m.text ? `<div class="bubble-text">${esc(m.text)}</div>` : ''}
         <div style="display:flex; justify-content:flex-end; margin-top:4px;"><div class="bubble-actions">${m.text ? `<button class="msg-action-btn" data-action="edit" data-idx="${idx}"><i class="ph-bold ph-pencil-simple"></i></button>` : ''}<button class="msg-action-btn" data-action="delete" data-idx="${idx}"><i class="ph-bold ph-trash"></i></button></div></div></div>
@@ -1989,6 +2158,29 @@ function executeAppAction(act) {
     saveState(); refreshBioInputs(); refreshCalendarDots(); scheduleChartsRender();
     return { text: `${m} ${fmt(v)}`, tab: 'kalender', tabName: 'Tab Progres' };
   }
+  if (type === 'program' || type === 'weekplan' || type === 'training_plan') {
+    if (Array.isArray(act.weekPlan) && act.weekPlan.length) {
+      act.weekPlan.forEach((wp) => {
+        if (!wp || !wp.day || !wp.plan) return;
+        const found = weekPlan.find((x) => x.day.toLowerCase() === String(wp.day).toLowerCase());
+        if (found) found.plan = String(wp.plan);
+      });
+      renderWeekPlan();
+    }
+    if (act.weeklyKmTarget && Number(act.weeklyKmTarget) > 0) {
+      appSettings.weeklyKmTarget = Number(act.weeklyKmTarget);
+    }
+    if (Array.isArray(act.scheduleItems)) {
+      act.scheduleItems.forEach((si) => {
+        if (si && si.start && si.title) {
+          schedule.push({ start: si.start, end: si.end || toTime(toMin(si.start) + 60), title: si.title, cat: 'Latihan', done: false });
+        }
+      });
+      renderSchedule();
+    }
+    renderHomeDashboard(); saveState();
+    return { text: `Program "${act.title || 'Latihan Mingguan'}" diterapkan ke Rencana Mingguan`, tab: 'kalender', tabName: 'Jadwal & Program' };
+  }
   return null;
 }
 
@@ -2000,8 +2192,11 @@ function buildActionResultCard(logs) {
 }
 
 function tryParseCommand(raw) {
-  const t = raw.toLowerCase();
-  if (/^(berapa|gimana|apakah|kapan|jam berapa)\b|\?/.test(t) && !/(catat|masukin|tambah|jadwalkan|isi)/.test(t)) return null;
+  const t = raw.toLowerCase().trim();
+  // Never hijack questions, YouTube URLs, analyses, table requests, or training program prompts!
+  if (/https?:\/\/|youtube\.com|youtu\.be|\b(program|bikinin|buatin|buatkan|rencana|target|sub\s*\d|10k|21k|5k|marathon|analisis|evaluasi|konsul|tips|cara|kenapa|apa|bagaimana|gimana|berapa|apakah|kapan|tabel|bandingkan|jelaskan)\b|\?/.test(t)) {
+    if (!/^(catat|masukin|log)\s+/i.test(t)) return null;
+  }
   if (/\b(skipping|skiping|lari|jog|run|treadmill|treadmil)\b/i.test(t)) {
     const cType = /\b(skipping|skiping)\b/i.test(t) ? 'skipping' : /\b(treadmill|treadmil)\b/i.test(t) ? 'treadmill' : 'lari';
     const comma = t.match(/(\d+(?:[.,]\d+)?(?:\s*,\s*\d+(?:[.,]\d+)?)+)/);
@@ -2039,20 +2234,109 @@ function generateCoachReply(raw) {
   return 'Ketik perintah cepat seperti "Catat lari 5km", "Bench Press 60kg 10 reps 3 set", atau aktifkan mode Online untuk konsultasi & analisis foto AI Vision.';
 }
 
+function buildAthleteContextForAI() {
+  const st = computeStreakStats();
+  const { byDayKm } = buildGpsRunStatsByDay();
+  const y = today.getFullYear(), m = today.getMonth();
+  let monthKm = 0, yearKm = 0;
+  for (let mo = 0; mo < 12; mo++) {
+    const dim = new Date(y, mo + 1, 0).getDate();
+    for (let d = 1; d <= dim; d++) {
+      const km = getRunKmForDateKey(dateKeyYMD(y, mo, d), byDayKm);
+      yearKm += km;
+      if (mo === m) monthKm += km;
+    }
+  }
+
+  const recentRuns = gpsSessions.slice(0, 12).map((g) => {
+    const dt = new Date(g.startedAt || Date.now());
+    const dStr = `${dt.getDate()}/${dt.getMonth() + 1}/${dt.getFullYear()}`;
+    const pace = g.distanceKm > 0.05 ? formatPaceMinKm(g.distanceKm, g.durationSec) : '-';
+    const hr = g.avgHr ? ` HR:${g.avgHr}bpm` : '';
+    const rt = g.runType ? ` [${g.runType}]` : '';
+    return `${dStr}: ${g.title || g.sport}${rt} ${(g.distanceKm || 0).toFixed(2)}km dur:${formatDurationHMS(g.durationSec || 0)} pace:${pace}/km${hr} elev:+${Math.round(g.elevGain || 0)}m`;
+  }).join(' | ') || 'Belum ada riwayat lari GPS/Strava';
+
+  const prs = Object.keys(exerciseHistory).slice(0, 12).map((exName) => {
+    const days = exerciseHistory[exName] || {};
+    let bestW = 0, bestR = 0;
+    Object.values(days).forEach((entry) => {
+      const top = topSetOf(entry);
+      if (top.beban > bestW || (top.beban === bestW && top.reps > bestR)) { bestW = top.beban; bestR = top.reps; }
+    });
+    return bestW > 0 ? `${exName}: ${bestW}kg×${bestR}` : null;
+  }).filter(Boolean).join(', ') || 'Belum ada PR beban';
+
+  const lastW = getLastKnownField('weight', today);
+  const lastH = getLastKnownField('height', today);
+  const sleepMap = {}; Object.keys(dailyLogs).forEach((k) => { if (dailyLogs[k].sleep != null) sleepMap[k] = dailyLogs[k].sleep; });
+  const avgS = avgOf(sleepMap);
+  const wpTxt = weekPlan.map((w) => `${w.day}:${w.plan}`).join(', ');
+  const schTxt = schedule.map((s) => `${s.start}-${s.end} ${s.title}(${s.cat}${s.done ? ',selesai' : ''})`).join(', ');
+
+  return [
+    `Streak Mingguan: ${st.curStreak} minggu (minggu ini ${st.weekActiveDays}/${st.weeklyTarget} sesi).`,
+    `Mileage Lari: Minggu ini ${st.weekKm.toFixed(2)} km (target ${appSettings.weeklyKmTarget || 15} km), Bulan ini ${monthKm.toFixed(2)} km, Tahun ini ${yearKm.toFixed(2)} km.`,
+    `12 Aktivitas Terakhir (Velox & Strava): ${recentRuns}`,
+    `PR Latihan Beban: ${prs}`,
+    `Latihan Hari Ini (${exercises.length} gerakan): ${exercises.map((e) => `${e.name}(${e.sets.length} set)`).join(', ') || 'belum ada'}`,
+    `Bio: BB ${lastW ? lastW + 'kg' : '-'}, TB ${lastH ? lastH + 'cm' : '-'}, Avg Tidur ${avgS ? fmt(avgS) + ' jam' : '-'}.`,
+    `Rencana Mingguan Saat Ini: ${wpTxt}`,
+    `Agenda Hari Ini: ${schTxt || 'kosong'}`
+  ].join('\n');
+}
+
+function extractAndApplyVeloxActions(rawReply) {
+  const logs = [];
+  const cleaned = String(rawReply || '').replace(/<velox_action>([\s\S]*?)<\/velox_action>/gi, (_, jsonStr) => {
+    try {
+      const parsed = JSON.parse(jsonStr.trim());
+      const arr = Array.isArray(parsed) ? parsed : [parsed];
+      arr.forEach((act) => {
+        const res = executeAppAction(act);
+        if (res) logs.push(res);
+      });
+    } catch (_) {}
+    return '';
+  }).trim();
+  return cleaned + (logs.length ? buildActionResultCard(logs) : '');
+}
+
 async function callOnlineAI(userText, photoDataUrl) {
-  const sys = `Kamu Velox Coach, asisten olahraga & lari AI berbahasa Indonesia. Data: ${exercises.length} exercise hari ini, ${gpsSessions.length} sesi lari tersimpan. Jika melampirkan foto makanan/form gym, analisis ringkas.`;
-  const userContent = photoDataUrl ? [{ type: 'text', text: userText || 'Analisis foto ini.' }, { type: 'image_url', image_url: { url: photoDataUrl } }] : userText;
+  const athleteCtx = buildAthleteContextForAI();
+  const sys = `Kamu adalah Velox Coach Pro, pelatih lari (running coach), strength & conditioning specialist, dan sports nutritionist elit berbahasa Indonesia.
+Kamu TERHUBUNG LANGSUNG dengan seluruh data olahraga pengguna di aplikasi Velox & Strava tanpa perlu langganan tambahan:
+${athleteCtx}
+
+ATURAN JAWABAN:
+1. Jawab cerdas, terstruktur, praktis, dan berbasis sport science (VDOT/Jack Daniels, zona pace Easy/Tempo/Interval/Long Run, progressive overload, recovery).
+2. Gunakan format Markdown yang rapi: **teks tebal**, daftar poin, dan WAJIB gunakan **Tabel Markdown** (\`| Hari | Sesi | Target Pace/Beban |\`) saat menyajikan program latihan, perbandingan pace/zona, atau ringkasan data!
+3. Jika pengguna mengirim link YouTube (transkrip otomatis dilampirkan di pesan user), pelajari isinya lalu rangkum ilmu utamanya dan kaitkan dengan latihan pengguna.
+4. Jika pengguna meminta dibuatkan **Program Latihan** (misal: Lari 10K sub 60 menit, Half Marathon 21K non-stop, 5K PB, atau program Gym/Workout), sajikan tabel program lengkapnya DAN sertakan blok JSON di paling akhir jawaban persis dengan tag berikut agar otomatis diterapkan ke Rencana Mingguan aplikasi:
+<velox_action>{"type":"program","title":"Program 10K Sub 60","weeklyKmTarget":28,"weekPlan":[{"day":"Senin","plan":"Rest / Core Mobility"},{"day":"Selasa","plan":"Interval 6x800m @ 5:35/km"},{"day":"Rabu","plan":"Strength Gym Upper/Core"},{"day":"Kamis","plan":"Tempo Run 5km @ 5:55/km"},{"day":"Jumat","plan":"Rest"},{"day":"Sabtu","plan":"Easy Run 4km @ 6:45/km"},{"day":"Minggu","plan":"Long Run 10-12km @ 6:50/km"}]}</velox_action>
+5. Jika melampirkan foto makanan/form gym/sepatu/hasil lari, analisis secara mendalam dan akurat.`;
+
+  const priorTurns = chatHistory.slice(-7, -1).filter((m) => m && m.text && !m.photo).map((m) => ({
+    role: m.role === 'ai' ? 'assistant' : 'user',
+    content: String(m.text).replace(/<div class="acr-box">[\s\S]*?<\/div><\/div>/g, '').slice(0, 1200)
+  }));
+
+  const userContent = photoDataUrl
+    ? [{ type: 'text', text: userText || 'Analisis foto ini secara detail.' }, { type: 'image_url', image_url: { url: photoDataUrl } }]
+    : userText;
+
   const payload = {
     endpoint: aiSettings.endpoint || undefined,
-    model: (photoDataUrl && (!aiSettings.model || !aiSettings.model.includes('vision'))) ? 'llama-3.2-11b-vision-preview' : (aiSettings.model || undefined),
-    messages: [{ role: 'system', content: sys }, { role: 'user', content: userContent }],
-    max_tokens: photoDataUrl ? 850 : 550
+    model: photoDataUrl ? 'meta-llama/llama-4-scout-17b-16e-instruct' : (aiSettings.model || 'llama-3.3-70b-versatile'),
+    messages: [{ role: 'system', content: sys }, ...priorTurns, { role: 'user', content: userContent }],
+    max_tokens: 1400
   };
   if (aiSettings.apiKey) payload.apiKey = aiSettings.apiKey;
   const res = await fetch(`${API_BASE}/.netlify/functions/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || 'Error ' + res.status); }
   const data = await res.json();
-  return (data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const rawContent = (data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return extractAndApplyVeloxActions(rawContent);
 }
 
 let currentAttachedPhoto = null;
@@ -2127,7 +2411,76 @@ initNativeShell(async (deepLinkUrl) => {
   }
 });
 
+/* Settings Modal Wiring */
+function populateSettingsModal() {
+  const wt = document.getElementById('setWeeklyTarget');
+  const wkm = document.getElementById('setWeeklyKmTarget');
+  const lck = document.getElementById('setLockWidgetBtn');
+  const stStat = document.getElementById('setStravaStatus');
+  const aiMod = document.getElementById('setAiModel');
+  if (wt) wt.value = String(appSettings.weeklyStreakTarget || 2);
+  if (wkm) wkm.value = String(appSettings.weeklyKmTarget || 15);
+  if (lck) {
+    lck.textContent = cardioSettings.lockScreenCard ? 'ON' : 'OFF';
+    lck.classList.toggle('strava', !!cardioSettings.lockScreenCard);
+  }
+  if (stStat) stStat.textContent = stravaSettings.accessToken ? 'Terhubung ke Strava ✓' : 'Belum terhubung';
+  if (aiMod) aiMod.value = aiSettings.model || 'llama-3.3-70b-versatile';
+}
+
+const openSettingsBtnEl = document.getElementById('openSettingsBtn');
+if (openSettingsBtnEl) {
+  openSettingsBtnEl.addEventListener('click', () => {
+    hapticTap('light');
+    populateSettingsModal();
+    document.getElementById('settingsModal').classList.add('show');
+  });
+}
+document.getElementById('settingsClose').addEventListener('click', () => document.getElementById('settingsModal').classList.remove('show'));
+document.getElementById('settingsModal').addEventListener('click', (e) => { if (e.target.id === 'settingsModal') document.getElementById('settingsModal').classList.remove('show'); });
+document.getElementById('setWeeklyTarget').addEventListener('change', (e) => {
+  appSettings.weeklyStreakTarget = Math.max(1, Math.min(7, parseInt(e.target.value, 10) || 2));
+  renderHomeDashboard(); refreshCalendarDots(); saveState();
+  showToast(`✓ Target streak: ${appSettings.weeklyStreakTarget} sesi/minggu`);
+});
+document.getElementById('setWeeklyKmTarget').addEventListener('change', (e) => {
+  appSettings.weeklyKmTarget = Math.max(5, parseFloat(e.target.value) || 15);
+  renderHomeDashboard(); saveState();
+});
+document.getElementById('setLockWidgetBtn').addEventListener('click', async () => {
+  if (!cardioSettings.lockScreenCard) await requestNativeNotificationPermission();
+  cardioSettings.lockScreenCard = !cardioSettings.lockScreenCard;
+  populateSettingsModal(); renderHomeDashboard(); refreshSettingsUI(); saveState();
+});
+document.getElementById('setOpenStravaBtn').addEventListener('click', () => {
+  document.getElementById('settingsModal').classList.remove('show');
+  openStravaModal();
+});
+document.getElementById('setAiModel').addEventListener('change', (e) => {
+  aiSettings.model = e.target.value;
+  document.getElementById('aiModel').value = aiSettings.model;
+  saveState();
+  showToast(`✓ Model Coach: ${aiSettings.model}`);
+});
+document.getElementById('setOpenAiConfigBtn').addEventListener('click', () => {
+  document.getElementById('settingsModal').classList.remove('show');
+  goToScreen('chat');
+  document.getElementById('aiSettingsPanel').style.display = 'block';
+});
+
 initGpsModule();
+if (gpsTracker && typeof gpsTracker.restoreIfActiveInBackground === 'function') {
+  gpsTracker.restoreIfActiveInBackground().then((restored) => {
+    if (restored) {
+      document.getElementById('gpsControlsIdle').style.display = 'none';
+      document.getElementById('gpsControlsActive').style.display = 'flex';
+      document.getElementById('gpsPauseBtn').innerHTML = gpsTracker.state === 'paused'
+        ? '<i class="ph-fill ph-play"></i> Lanjut'
+        : '<i class="ph-fill ph-pause"></i> Jeda';
+      showToast('⚡ Melanjutkan rekaman GPS latar belakang');
+    }
+  }).catch(() => {});
+}
 renderGpsSessions();
 updateStravaUIStatus();
 renderWeekPlan();

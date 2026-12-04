@@ -109,9 +109,10 @@ export function generateActivityShareCard(session, { template = 'solar', bgImage
       ctx.fillStyle = ink;
       ctx.font = '700 116px "Space Grotesk", sans-serif';
       ctx.fillText(distKm, 72, statsY + 105);
+      const distWidth = ctx.measureText(distKm).width;
       ctx.fillStyle = accent;
       ctx.font = '700 38px "Space Grotesk", sans-serif';
-      ctx.fillText('KM', 78 + ctx.measureText(distKm).width + 14, statsY + 105);
+      ctx.fillText('KM', 72 + distWidth + 16, statsY + 105);
 
       const col2X = 580;
       ctx.fillStyle = subInk;

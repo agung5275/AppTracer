@@ -1586,3 +1586,30 @@ input, textarea {
     max-width: 1280px;
   }
 }
+
+/* Prevent flex/grid overflow on narrow mobile screens (< 768px) */
+.home-tablet-grid,
+.cardio-tablet-grid,
+.sched-tablet-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.home-tablet-grid > *,
+.cardio-tablet-grid > *,
+.sched-tablet-grid > *,
+.wo-tablet-grid > *,
+.progress-tablet-grid > *,
+.card,
+.stack {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (min-width: 768px) {
+  .home-tablet-grid,
+  .cardio-tablet-grid,
+  .sched-tablet-grid {
+    display: grid;
+  }
+}
