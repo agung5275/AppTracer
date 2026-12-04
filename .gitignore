@@ -1,0 +1,9 @@
+# Local Netlify & build folders
+.netlify
+node_modules
+dist
+android/.gradle
+android/app/build
+android/local.properties
+release
+*.log

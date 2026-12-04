@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Velox — Sport Telemetry &amp; Training</title>
+  <link rel="manifest" href="./manifest.json">
+  <meta name="theme-color" content="#09090B">
+  <link rel="icon" href="./icon-192.png">
+</head>
+<body>
+
+<div class="app-shell">
+  <main class="app-main">
+
+    <!-- 1. HOME (PRIORITAS HARI INI + WIDGET + LARI OVERVIEW) -->
+    <section class="screen active" id="home">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">VELOX // SPORT HUB</div>
+          <h1 id="homeGreeting">Siap Latihan</h1>
+        </div>
+        <div class="head-actions">
+          <button class="head-pill-btn" id="stravaHeaderBtn" title="Koneksi Strava & Smartwatch">
+            <span class="status-dot"></span>
+            <i class="ph-bold ph-lightning"></i>
+            <span id="stravaHeaderLbl">Strava</span>
+          </button>
+          <button class="icon-btn-round" id="openSettingsBtn" title="Pengaturan Velox">
+            <i class="ph-bold ph-gear-six"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="home-tablet-grid">
+        <div class="stack">
+          <!-- Weekly Ring Selector + 3-KPI Telemetry -->
+          <div class="week-ring-card">
+            <div class="week-ring-days" id="mibroWeekDays"></div>
+            <div class="kpi-strip-3">
+              <div class="kpi-strip-item">
+                <i class="ph-fill ph-barbell"></i>
+                <div><span class="kpi-val" id="kpiSetsVal">0</span> <span class="kpi-lbl">Sets</span></div>
+              </div>
+              <div class="kpi-strip-item">
+                <i class="ph-fill ph-fire"></i>
+                <div><span class="kpi-val" id="kpiKcalVal">0</span> <span class="kpi-lbl">Kcal</span></div>
+              </div>
+              <div class="kpi-strip-item">
+                <i class="ph-fill ph-path"></i>
+                <div><span class="kpi-val" id="kpiKmVal">0.00</span> <span class="kpi-lbl">KM</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Prominent Running Mileage Chart (Mingguan / Bulanan / Tahunan) -->
+          <div class="mileage-card" id="mileageCard">
+            <div class="mileage-head">
+              <div>
+                <div class="eyebrow" style="margin-bottom:2px;">RUNNING MILEAGE</div>
+                <div style="font-size:13px; font-weight:700;" id="mileageTitle">Total Lari Minggu Ini</div>
+              </div>
+              <div class="mileage-switch" id="mileagePeriodSwitch">
+                <button class="mileage-tab active" data-period="week">Mingguan</button>
+                <button class="mileage-tab" data-period="month">Bulanan</button>
+                <button class="mileage-tab" data-period="year">Tahunan</button>
+              </div>
+            </div>
+            <div class="mileage-hero">
+              <div class="mileage-total"><b id="mileageTotalKm">0.00</b><span>KM</span></div>
+              <div class="mileage-meta" id="mileageMetaText">0 sesi · avg --'--"</div>
+            </div>
+            <div class="mileage-bars" id="mileageBars"></div>
+          </div>
+
+          <!-- Featured Running & Outdoor Card -->
+          <div class="hero-run-card">
+            <div class="hero-run-top">
+              <span class="hero-run-tag">AKTIVITAS LARI · MINGGU INI</span>
+              <i class="ph-fill ph-sneaker-move" style="font-size:20px;"></i>
+            </div>
+            <div class="hero-run-big" id="homeRunWeekKm">0.00 <span style="font-family:var(--font-sans); font-size:15px; font-weight:700;">KM</span></div>
+            <div class="hero-run-metrics">
+              <span>Pace Rata: <b id="homeRunAvgPace">--'--"</b></span>
+              <span>Sesi Lari: <b id="homeRunCount">0</b></span>
+              <span id="homeRunWatchTag">GPS &amp; Strava Siap</span>
+            </div>
+            <button class="hero-run-cta" id="homeStartRunBtn">
+              <i class="ph-fill ph-navigation-arrow" style="color:var(--orange);"></i>
+              Buka Tab Lari &amp; Mulai Tracking
+            </button>
+          </div>
+        </div>
+
+        <div class="stack">
+          <!-- Home / Lock Screen Widget Preview Card (Weekly Streak) -->
+          <div class="velox-widget-card">
+            <div class="vw-head">
+              <div class="vw-streak-wrap">
+                <div class="vw-flame"><i class="ph-fill ph-flame"></i></div>
+                <div>
+                  <div class="vw-streak-lbl">STREAK MINGGUAN</div>
+                  <div class="vw-streak-num" id="homeWidgetStreak">0 MINGGU</div>
+                </div>
+              </div>
+              <button class="mini-pill-btn" id="homeLockWidgetToggle" title="Tampilkan di Lock Screen">
+                <i class="ph-bold ph-device-mobile"></i>
+                <span id="homeLockWidgetLbl">Lock Card: OFF</span>
+              </button>
+            </div>
+            <div class="vw-days" id="homeWidgetDays"></div>
+            <div class="vw-foot-row">
+              <span style="font-size:12px; color:var(--text-2);" id="homeWidgetToday">0.00 km · 0 set hari ini</span>
+              <span class="mono" style="font-size:12px; font-weight:700; color:var(--orange-hi);" id="homeWidgetPct">0%</span>
+            </div>
+            <div class="vw-bar-track"><div class="vw-bar-fill" id="homeWidgetBar" style="width:0%"></div></div>
+            <div style="font-size:10.5px; color:var(--text-3); margin-top:8px;">
+              Tahan layar utama HP Android → <b>Widgets → Velox</b> (tersedia 3 ukuran: Streak 4×2, Compact 2×1, &amp; Lari 4×1).
+            </div>
+          </div>
+
+          <!-- Priority Bento (Latihan & Agenda Terdekat) -->
+          <div class="section-label" style="margin-top:2px;"><span>Prioritas Hari Ini</span><button class="link-btn" id="homeToCalBtn">Ubah Tanggal →</button></div>
+          <div class="grid-2-tight">
+            <button class="priority-tile" id="homePriorityWorkout">
+              <div class="pt-top"><span>LATIHAN</span><i class="ph-fill ph-barbell"></i></div>
+              <div>
+                <div class="pt-title" id="homePlanTitle">Push Day</div>
+                <div class="pt-sub" id="homePlanSub">0 set selesai</div>
+              </div>
+            </button>
+            <button class="priority-tile" id="homePrioritySched">
+              <div class="pt-top"><span>AGENDA</span><i class="ph-fill ph-clock-countdown"></i></div>
+              <div>
+                <div class="pt-title" id="homeNextSchedTitle">Tidak ada agenda</div>
+                <div class="pt-sub" id="homeNextSchedTime">Ketuk atur jadwal</div>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. LATIHAN -->
+    <section class="screen" id="latihan">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">VELOX // STRENGTH LOG</div>
+          <h1 id="latihanSessionTitle">Sesi Latihan</h1>
+        </div>
+      </div>
+
+      <div class="log-date-bar">
+        <div class="ldtext">Sesi tanggal: <b id="latihanLogDate">—</b></div>
+        <button class="link-btn" id="changeDateBtn3">Kalender →</button>
+      </div>
+
+      <!-- Lightweight Haptic Rest Timer -->
+      <div class="rest-timer-bar" id="restTimerBar">
+        <div style="display:flex; align-items:center; gap:9px;">
+          <i class="ph-fill ph-timer" style="color:var(--orange); font-size:19px;"></i>
+          <div>
+            <div class="dot-font" style="font-size:9px; color:var(--text-2);">REST TIMER</div>
+            <div class="rest-time-readout" id="restTimerReadout">01:30</div>
+          </div>
+        </div>
+        <div style="display:flex; gap:5px; align-items:center;">
+          <button class="rest-preset-btn" data-rest="60">60s</button>
+          <button class="rest-preset-btn" data-rest="90">90s</button>
+          <button class="rest-preset-btn" data-rest="120">2m</button>
+          <button class="mini-pill-btn strava" id="restToggleBtn">Start</button>
+        </div>
+      </div>
+
+      <div class="wo-session-hero">
+        <div>
+          <div class="eyebrow" style="margin-bottom:2px;">SESSION TELEMETRY</div>
+          <div style="font-size:13px; color:var(--text-2);">Volume &amp; progres beban sesi ini</div>
+        </div>
+        <div class="wo-vol-pills">
+          <div class="wo-vol-pill"><strong id="woTotalVolume">0</strong> kg vol</div>
+          <div class="wo-vol-pill"><strong id="woTotalSets">0</strong> sets</div>
+        </div>
+      </div>
+
+      <div class="section-label"><span>Ringkasan Sesi</span></div>
+      <div class="summary-strip" id="summaryStrip"></div>
+
+      <div class="section-label"><span>Detail Set &amp; Dropset</span></div>
+      <div class="grid-2 wo-tablet-grid" id="exerciseGrid"></div>
+
+      <button class="btn btn-outline" style="margin-top:14px;" id="addExerciseBtn">
+        <i class="ph-bold ph-plus"></i> Tambah Exercise
+      </button>
+    </section>
+
+    <!-- 3. LARI & CARDIO (GPS TRACK + LARI DIGABUNG JADI 1 TAB) -->
+    <section class="screen" id="cardio">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">VELOX // RUN &amp; TELEMETRY</div>
+          <h1>Lari &amp; Cardio</h1>
+        </div>
+        <button class="head-pill-btn" id="stravaTrackBtn">
+          <span class="status-dot"></span>
+          <i class="ph-bold ph-share-network"></i>
+          <span id="stravaTrackLbl">Strava</span>
+        </button>
+      </div>
+
+      <div class="chip-row" id="cardioTypeSwitch" style="margin-bottom:13px;">
+        <button class="chip on" data-type="lari_gps"><i class="ph-fill ph-navigation-arrow"></i> Lari &amp; GPS</button>
+        <button class="chip" data-type="skipping"><i class="ph-fill ph-lightning"></i> Skipping</button>
+        <button class="chip" data-type="treadmill"><i class="ph-fill ph-timer"></i> Treadmill</button>
+      </div>
+
+      <!-- UNIFIED LARI & GPS PANEL -->
+      <div id="gpsPanel" class="cardio-tablet-grid">
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:9px; flex-wrap:wrap;">
+            <div class="chip-row" id="gpsSportSwitch">
+              <button class="chip bone on" data-sport="Run"><i class="ph-bold ph-sneaker-move"></i> Lari</button>
+              <button class="chip bone" data-sport="Walk"><i class="ph-bold ph-footprints"></i> Jalan</button>
+              <button class="chip bone" data-sport="Ride"><i class="ph-bold ph-bicycle"></i> Sepeda</button>
+            </div>
+            <button class="link-btn" id="toggleManualRunBtn">+ Catat Manual</button>
+          </div>
+
+          <!-- Run Workout Type Targets (Easy, Tempo, Interval, Long Run, Recovery, Race) -->
+          <div class="run-type-pills" id="runTypePills">
+            <button class="run-type-pill active" data-runtype="Easy Run"><i class="ph-bold ph-heart"></i> Easy Run</button>
+            <button class="run-type-pill" data-runtype="Tempo"><i class="ph-bold ph-gauge"></i> Tempo</button>
+            <button class="run-type-pill" data-runtype="Interval"><i class="ph-bold ph-lightning"></i> Interval</button>
+            <button class="run-type-pill" data-runtype="Long Run"><i class="ph-bold ph-road-horizon"></i> Long Run</button>
+            <button class="run-type-pill" data-runtype="Recovery"><i class="ph-bold ph-leaf"></i> Recovery</button>
+            <button class="run-type-pill" data-runtype="Race"><i class="ph-bold ph-trophy"></i> Race</button>
+          </div>
+
+          <!-- Optional Quick Manual Run Box -->
+          <div id="manualRunQuickBox" style="display:none; margin-bottom:12px; padding:12px; border-radius:16px; background:var(--surface-2); border:1px solid var(--border-orange);">
+            <div class="dot-font" style="font-size:10px; color:var(--orange); margin-bottom:8px;">CATAT LARI MANUAL (TANPA GPS)</div>
+            <div class="input-pair" style="margin-bottom:8px;">
+              <div class="input-box"><div class="ilbl">Jarak (km)</div><input type="number" id="manRunKm" step="0.1" value="5"></div>
+              <div class="input-box"><div class="ilbl">Durasi (menit)</div><input type="number" id="manRunMin" step="1" value="30"></div>
+            </div>
+            <button class="btn btn-orange" id="manRunSaveBtn" style="padding:10px;">Simpan Lari Manual</button>
+          </div>
+
+          <div class="gps-map-box">
+            <div id="gpsMapContainer"></div>
+            <div class="gps-hud-overlay">
+              <div class="gps-badge" id="gpsStatusBadge"><span class="pulse-dot"></span> <span id="gpsStatusText">GPS SIAP</span></div>
+              <div class="gps-badge" id="gpsAccBadge">AKURASI: —</div>
+            </div>
+          </div>
+
+          <!-- Dot-Matrix Giant Hero Readout -->
+          <div class="run-hero-readout">
+            <div class="run-hero-dist" id="gpsDistVal">0.00<span>KM</span></div>
+            <div class="run-hero-time">
+              <div class="tlbl">DURASI AKTIF</div>
+              <div class="tval" id="gpsTimerVal">00:00</div>
+            </div>
+          </div>
+
+          <!-- Complete 6-Metric Running Telemetry -->
+          <div class="run-metrics-6">
+            <div class="rm-tile"><div class="rlbl">AVG PACE</div><div class="rval" id="gpsAvgPaceVal">--'--"</div></div>
+            <div class="rm-tile"><div class="rlbl">PACE LIVE</div><div class="rval" id="gpsCurPaceVal">--'--"</div></div>
+            <div class="rm-tile"><div class="rlbl">SPEED</div><div class="rval" id="gpsSpeedVal">0.0 <span style="font-size:10px; color:var(--text-2);">km/j</span></div></div>
+            <div class="rm-tile"><div class="rlbl">CADENCE</div><div class="rval" id="gpsCadenceVal">0 <span style="font-size:10px; color:var(--text-2);">spm</span></div></div>
+            <div class="rm-tile"><div class="rlbl">ELEVASI</div><div class="rval" id="gpsElevVal">+0 <span style="font-size:10px; color:var(--text-2);">m</span></div></div>
+            <div class="rm-tile"><div class="rlbl">KALORI</div><div class="rval" id="gpsKcalVal">0 <span style="font-size:10px; color:var(--text-2);">kcal</span></div></div>
+          </div>
+
+          <!-- Intensity Zone Gauge -->
+          <div class="zone-bar-wrap">
+            <div class="zone-bar-head">
+              <span class="dot-font" style="color:var(--orange);" id="gpsZoneCode">Z1 · WARMUP</span>
+              <span class="mono" style="color:var(--text-2);" id="gpsTargetRunLbl">Target: 8 km</span>
+            </div>
+            <div class="zone-track"><div class="zone-fill" id="gpsZoneFill" style="width:18%"></div></div>
+          </div>
+
+          <!-- Live Split Pace Table -->
+          <div style="margin-top:12px;">
+            <div class="dot-font" style="font-size:10px; color:var(--text-2); margin-bottom:4px;">LIVE SPLIT PACE (PER 1 KM)</div>
+            <div id="liveSplitsContainer"></div>
+          </div>
+
+          <div style="display:flex; gap:10px; margin-top:14px;" id="gpsControlsIdle">
+            <button class="btn btn-orange" id="gpsStartBtn"><i class="ph-fill ph-play"></i> Mulai Lari GPS</button>
+          </div>
+          <div style="display:none; gap:10px; margin-top:14px;" id="gpsControlsActive">
+            <button class="gps-lap-btn" id="gpsLapBtn" title="Tandai Lap Interval"><i class="ph-bold ph-flag"></i> Lap</button>
+            <button class="btn btn-outline" id="gpsPauseBtn" style="flex:1;"><i class="ph-fill ph-pause"></i> Jeda</button>
+            <button class="btn btn-orange" id="gpsStopBtn" style="flex:1;"><i class="ph-fill ph-stop"></i> Selesai &amp; Simpan</button>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="section-label">
+            <span>Riwayat Lari &amp; Arsip Strava (<span id="runHistoryCount">0</span>)</span>
+            <div style="display:flex; gap:10px; align-items:center;">
+              <button class="link-btn" id="stravaPullBtn"><i class="ph-bold ph-arrows-clockwise"></i> Sync</button>
+              <button class="link-btn" id="stravaArchiveBtn" style="color:var(--bone);">+ Riwayat Lama</button>
+            </div>
+          </div>
+          <div class="chip-row" id="runHistoryFilter" style="margin-bottom:4px;">
+            <button class="chip on" data-filter="all">Semua</button>
+            <button class="chip" data-filter="Run">Lari</button>
+            <button class="chip" data-filter="Ride">Sepeda</button>
+            <button class="chip" data-filter="Walk">Jalan</button>
+            <button class="chip" data-filter="Other">Lainnya</button>
+          </div>
+          <div class="stack" id="gpsSessionList"></div>
+        </div>
+      </div>
+
+      <!-- SKIPPING & TREADMILL PANEL -->
+      <div id="manualCardioPanel" style="display:none;">
+        <div class="grid-2 progress-tablet-grid">
+          <div class="stack">
+            <div class="card">
+              <div class="ring-wrap">
+                <div class="ring-metric">
+                  <svg class="ring-svg" viewBox="0 0 120 120">
+                    <circle class="ring-track" cx="60" cy="60" r="52"/>
+                    <circle class="ring-progress" id="cardioRing" cx="60" cy="60" r="52"/>
+                  </svg>
+                  <div class="ring-center">
+                    <div class="bignum mono" id="cardioBigNum">0</div>
+                    <div class="biglbl" id="cardioBigLbl">reps · skipping</div>
+                  </div>
+                </div>
+                <div class="ring-pct" id="cardioPct">0% dari target harian</div>
+                <div class="achieve-badge" id="cardioAchieveBadge" style="display:none;">Target harian tercapai</div>
+                <div class="target-inline">
+                  <span>Target:</span>
+                  <div class="target-inputs-group">
+                    <input type="number" id="cardioTargetInput" value="2000" min="1">
+                    <span id="cardioTargetUnit">reps</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="section-label" style="margin-top:4px;"><span id="rincianLabel">Rincian Set</span> — <span id="chipsDateTag">—</span></div>
+            <div class="card card-tight">
+              <div class="set-chip-row" id="cardioSetChips"></div>
+              <button class="danger-link" id="cardioClearBtn" style="margin-top:10px;">Hapus data tanggal ini</button>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <div class="log-date-bar">
+                <div class="ldtext">Tanggal: <b id="cardioLogDate">—</b></div>
+                <button class="link-btn" id="changeDateBtn">Ubah →</button>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:13px; gap:8px;">
+                <span style="font-size:12.5px; color:var(--text-2);">Mode catat</span>
+                <div class="seg" id="logModeToggle">
+                  <button class="on" data-mode="ringkas">Ringkas</button>
+                  <button data-mode="detail">Detail per-set</button>
+                </div>
+              </div>
+              <div id="ringkasForm" class="stack">
+                <div class="input-pair">
+                  <div class="input-box"><div class="ilbl" id="rkALabel">Jumlah Set</div><input type="number" id="rkA" value="5" min="0" step="0.1"></div>
+                  <div class="input-box"><div class="ilbl" id="rkBLabel">Reps / Set</div><input type="number" id="rkB" value="300" min="0" step="0.1"></div>
+                </div>
+                <div class="total-line" id="rkTotalLine">Total: <b>1500</b> reps</div>
+              </div>
+              <div id="detailForm" class="stack" style="display:none;">
+                <div class="stack" id="detailSetRows" style="gap:8px;"></div>
+                <button class="btn-dashed" id="detailAddRowBtn">+ Tambah Set</button>
+                <div class="total-line">Total: <b id="dtTotal">0</b> <span id="dtUnit">reps</span> · <span id="dtCount">0</span> set</div>
+              </div>
+              <button class="btn btn-orange" id="cardioSaveBtn" style="margin-top:15px;">Simpan Cardio</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-label"><span>Pengaturan &amp; Integrasi</span></div>
+      <div class="stack">
+        <div class="toggle-row" id="rowDefaultDetail"><span>Default Cardio: Detail per-set</span><div class="switch" data-switch="defaultDetail"></div></div>
+        <div class="toggle-row" id="rowReminder"><span>Pengingat Jadwal (Notifikasi Android)</span><div class="switch" data-switch="reminder"></div></div>
+        <div class="toggle-row" id="rowLockWidget"><span>Lock Screen Live Telemetry Card</span><div class="switch" data-switch="lockScreenCard"></div></div>
+        <div class="toggle-row" id="rowStravaSettings"><span>Strava &amp; Sinkronisasi Smartwatch</span><span style="color:var(--orange-hi); font-size:12px; font-weight:700;" id="stravaRowStatus">Atur →</span></div>
+      </div>
+    </section>
+
+    <!-- 4. PROGRES, KALENDER & JADWAL -->
+    <section class="screen" id="kalender">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">VELOX // PERFORMANCE</div>
+          <h1>Progres</h1>
+        </div>
+      </div>
+
+      <!-- Clean Priority Sub-Navigation inside Progres -->
+      <div class="seg full" id="progresSubNav" style="margin-bottom:14px;">
+        <button class="on" data-sub="stats">Statistik</button>
+        <button data-sub="calendar">Kalender &amp; Bio</button>
+        <button data-sub="jadwal">Jadwal</button>
+      </div>
+
+      <!-- SUB-VIEW A: STATISTIK (Hatch Donut + Hatch Bar + Hatch Spline Charts) -->
+      <div id="progresSubStats" class="stack">
+        <div class="split-monthly-card">
+          <div class="split-monthly-left">
+            <div class="ms-stat accent">
+              <div class="ms-lbl">Total Durasi Bulan</div>
+              <div class="ms-val" id="msMonthDur">0<span>h</span> 00<span>m</span></div>
+            </div>
+            <div class="ms-stat">
+              <div class="ms-lbl">Total Kalori Est.</div>
+              <div class="ms-val" id="msMonthKcal">0<span>KCAL</span></div>
+            </div>
+            <div class="ms-stat">
+              <div class="ms-lbl">Total Sesi Bulan</div>
+              <div class="ms-val" id="msMonthSessions">0<span>Kali</span></div>
+            </div>
+          </div>
+          <div class="split-monthly-right">
+            <div class="donut-wrap">
+              <svg viewBox="0 0 120 120" style="width:100%; height:100%; transform:rotate(-90deg);">
+                <defs>
+                  <pattern id="donutHatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+                    <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,0.2)" stroke-width="2" />
+                  </pattern>
+                </defs>
+                <circle cx="60" cy="60" r="46" fill="none" stroke="url(#donutHatch)" stroke-width="14"/>
+                <circle id="donutSeg1" cx="60" cy="60" r="46" fill="none" stroke="#FF5516" stroke-width="14" stroke-dasharray="0 289"/>
+                <circle id="donutSeg2" cx="60" cy="60" r="46" fill="none" stroke="#ECEAE4" stroke-width="14" stroke-dasharray="0 289"/>
+                <circle id="donutSeg3" cx="60" cy="60" r="46" fill="none" stroke="#52525B" stroke-width="14" stroke-dasharray="0 289"/>
+              </svg>
+              <div class="donut-center">
+                <div class="donut-pct" id="donutPctVal">0%</div>
+                <div class="donut-sub">ACTIVE RATE</div>
+              </div>
+            </div>
+            <div class="donut-legend">
+              <div class="donut-legend-item"><span class="donut-legend-dot" style="background:#FF5516;"></span> Latihan</div>
+              <div class="donut-legend-item"><span class="donut-legend-dot" style="background:#ECEAE4;"></span> Lari/Cardio</div>
+              <div class="donut-legend-item"><span class="donut-legend-dot" style="background:#52525B;"></span> GPS</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tracker-toolbar">
+          <div class="seg full" id="rangeToggle">
+            <button class="on" data-range="harian">Harian</button>
+            <button data-range="bulanan">Bulanan</button>
+            <button data-range="tahunan">Tahunan</button>
+          </div>
+          <div class="tracker-date-nav">
+            <button class="tracker-nav-btn" id="trackerPrevBtn">‹</button>
+            <div class="tracker-date-pill" id="trackerDateLabel">Desember 2026</div>
+            <button class="tracker-nav-btn" id="trackerNextBtn">›</button>
+            <button class="tracker-reset-btn" id="trackerResetBtn">Hari Ini</button>
+          </div>
+        </div>
+
+        <div class="grid-2 progress-tablet-grid">
+          <div class="card perf-card">
+            <div class="chart-head"><div><div class="ctitle">Lari &amp; Cardio</div><div class="csub" id="cardioChartSub">belum ada data</div></div></div>
+            <div class="chip-row" id="chartTypeSwitch" style="margin-bottom:12px;">
+              <button class="chip on" data-type="lari">Lari (km)</button>
+              <button class="chip" data-type="skipping">Skipping</button>
+              <button class="chip" data-type="treadmill">Treadmill</button>
+            </div>
+            <div class="chart-svg-wrap" id="cardioBarWrap">
+              <div class="bar-chart" id="cardioBarChart"></div>
+            </div>
+            <div class="chart-x-labels" id="cardioXLabels"></div>
+            <div class="chart-tap-value" id="cardioTapValue">Ketuk bar untuk detail</div>
+          </div>
+
+          <div class="card perf-card">
+            <div class="chart-head"><div><div class="ctitle">Latihan Beban</div><div class="csub" id="latihanChartSub">pilih exercise</div></div></div>
+            <div class="chip-row" id="exerciseSelectChips" style="margin-bottom:10px;"></div>
+            <div class="target-inline" style="margin-bottom:10px;">
+              <div class="target-inputs-group">
+                <span>Target:</span>
+                <input type="number" id="exerciseTargetWeight" min="0" step="0.5" placeholder="kg"><span>kg ×</span>
+                <input type="number" id="exerciseTargetReps" min="0" step="1" placeholder="reps"><span>reps</span>
+              </div>
+              <button class="danger-link" id="exerciseHistoryDeleteBtn">Hapus</button>
+            </div>
+            <div class="achieve-badge" id="exerciseAchieveBadge" style="display:none; margin-bottom:10px;">Target tercapai hari ini</div>
+            <div class="chart-svg-wrap" id="latihanChartWrap">
+              <svg class="line-chart-svg" viewBox="0 0 300 100" preserveAspectRatio="none" id="latihanChartSvg"></svg>
+            </div>
+            <div class="chart-x-labels" id="latihanXLabels"></div>
+            <div class="chart-tap-value" id="latihanTapValue">Ketuk titik untuk detail</div>
+            <div class="section-label" style="font-size:10.5px; margin:10px 2px 6px;">Rincian set — <span id="exerciseRincianDateTag"></span></div>
+            <div class="set-chip-row" id="exerciseRincianChips"></div>
+          </div>
+
+          <div class="card perf-card">
+            <div class="chart-head"><div><div class="ctitle" id="bodyChartTitle">Tidur</div><div class="csub" id="bodyChartSub">belum ada data</div></div></div>
+            <div class="chip-row" id="bodyMetricSwitch" style="margin-bottom:12px;">
+              <button class="chip on" data-metric="sleep">Tidur</button>
+              <button class="chip" data-metric="weight">Berat</button>
+              <button class="chip" data-metric="height">Tinggi</button>
+            </div>
+            <div class="chart-svg-wrap" id="bodyChartWrap">
+              <svg class="line-chart-svg" viewBox="0 0 300 100" preserveAspectRatio="none" id="bodyChartSvg"></svg>
+            </div>
+            <div class="chart-x-labels" id="bodyXLabels"></div>
+            <div class="chart-tap-value" id="bodyTapValue">Ketuk titik untuk detail</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW B: KALENDER, HEATMAP, BIO & BACKUP -->
+      <div id="progresSubCalendar" class="stack" style="display:none;">
+        <div class="grid-2 progress-tablet-grid">
+          <div class="dot-cal-card">
+            <div class="dot-cal-hero">
+              <div>
+                <div class="dot-cal-daybig" id="nothingBigDay">03</div>
+                <div class="dot-cal-month" id="selectedDateLabel">DESEMBER 2026</div>
+                <div class="dot-cal-dow" id="selectedDateSub">KAMIS · HARI INI</div>
+              </div>
+              <div class="seg" id="dateModeToggle">
+                <button class="on" data-mode="auto">Auto</button>
+                <button data-mode="manual">Manual</button>
+              </div>
+            </div>
+            <div class="cal-head">
+              <button class="nav" id="calPrevBtn">‹</button>
+              <span class="cm" id="calMonthLabel">DESEMBER 2026</span>
+              <button class="nav" id="calNextBtn">›</button>
+            </div>
+            <div class="cal-grid" id="calGrid"></div>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span class="dot-font" style="font-size:10.5px; color:var(--orange);">HEATMAP KONSISTENSI (14 MINGGU)</span>
+              </div>
+              <div class="heatmap-grid" id="heatmapGrid"></div>
+            </div>
+
+            <div class="grid-2-tight">
+              <div class="bento-tile streak-glow">
+                <div class="bento-lbl"><i class="ph-fill ph-flame"></i> Streak</div>
+                <div class="bento-num" id="bentoStreak">0</div>
+                <div class="bento-sub" id="bentoBestStreak">Terbaik: 0 hari</div>
+              </div>
+              <div class="bento-tile">
+                <div class="bento-lbl"><i class="ph-fill ph-check-circle"></i> Check-In</div>
+                <div class="bento-num" style="color:var(--text);" id="bentoTotalCheckins">0</div>
+                <div class="bento-sub">Total hari aktif</div>
+              </div>
+              <div class="bento-tile">
+                <div class="bento-lbl"><i class="ph-fill ph-moon-stars"></i> Avg Tidur</div>
+                <div class="bento-num" style="color:var(--bone);" id="bentoAvgSleep">—</div>
+                <div class="bento-sub">jam / malam</div>
+              </div>
+              <div class="bento-tile">
+                <div class="bento-lbl"><i class="ph-fill ph-trophy"></i> Goal Bulan</div>
+                <div class="bento-num" id="bentoGoalPct">0%</div>
+                <div class="bento-bar"><div class="bento-bar-fill" id="bentoGoalBar" style="width:0%"></div></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-label" style="margin-top:0;"><span>Tidur, Berat &amp; Tinggi — <span id="bioDateTag">—</span></span></div>
+              <div class="grid-3">
+                <div class="mini-stat"><div class="mlbl">Tidur (j)</div><input type="number" id="qaSleep" step="0.5" min="0" placeholder="—"><button class="mini-clear" id="sleepClearBtn">×</button></div>
+                <div class="mini-stat"><div class="mlbl">Berat (kg)</div><input type="number" id="qaWeight" step="0.1" min="0" placeholder="—"><button class="mini-clear" id="weightClearBtn">×</button></div>
+                <div class="mini-stat"><div class="mlbl">Tinggi (cm)</div><input type="number" id="qaHeight" step="0.1" min="0" placeholder="—"><button class="mini-clear" id="heightClearBtn">×</button></div>
+              </div>
+              <div class="save-hint" id="bioSaveHint">✓ Tersimpan</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-label" style="margin-top:0;"><span>Backup Offline &amp; Reset</span></div>
+          <div class="stack">
+            <button class="btn btn-outline" id="exportDataBtn"><i class="ph-bold ph-export"></i> Ekspor Data (.json)</button>
+            <button class="btn btn-outline" id="importDataBtn"><i class="ph-bold ph-download-simple"></i> Impor Data</button>
+            <input type="file" id="importFileInput" accept="application/json" style="display:none;">
+            <button class="danger-link" id="resetTrackerBtn" style="padding-top:6px;">Reset semua data tracker</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW C: JADWAL & RENCANA MINGGUAN -->
+      <div id="progresSubJadwal" class="stack" style="display:none;">
+        <div class="card">
+          <div class="section-label" style="margin-top:0;"><span>Rencana Latihan Mingguan</span></div>
+          <div class="stack" id="weekPlanList"></div>
+        </div>
+
+        <div class="log-date-bar">
+          <div class="ldtext">Agenda harian: <b id="jadwalDateLabel">—</b></div>
+          <button class="link-btn" id="changeDateBtn2">Kalender →</button>
+        </div>
+
+        <div class="sched-tablet-grid">
+          <div class="stack">
+            <div class="section-label" style="margin-top:0;"><span>Timeline Agenda</span></div>
+            <div class="sched-timeline" id="schedList"></div>
+          </div>
+          <div class="stack">
+            <div class="card">
+              <div class="section-label" style="margin-top:0;"><span>Tambah Agenda</span></div>
+              <div class="stack">
+                <div class="input-pair">
+                  <div class="input-box"><div class="ilbl">Mulai</div><input type="time" id="schStart" value="18:00"></div>
+                  <div class="input-box"><div class="ilbl">Selesai</div><input type="time" id="schEnd" value="19:00"></div>
+                </div>
+                <div class="input-box"><div class="ilbl">Kegiatan</div><input type="text" id="schTitle" placeholder="cth: Lari Sore / Push Day"></div>
+                <div class="chip-row" id="schCatRow">
+                  <button class="chip on" data-cat="Latihan">Latihan</button>
+                  <button class="chip" data-cat="Kerja">Kerja</button>
+                  <button class="chip" data-cat="Kuliah">Kuliah</button>
+                  <button class="chip" data-cat="Rutin">Rutin</button>
+                </div>
+                <button class="btn btn-orange" id="schAddBtn"><i class="ph-bold ph-plus"></i> Tambah Jadwal</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="chip-row" id="freeSlotResult" style="margin-bottom:10px;"></div>
+              <button class="btn btn-outline" id="askAiScheduleBtn">Tanya Coach: kapan waktu kosong?</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. COACH AI -->
+    <section class="screen" id="chat">
+      <div class="chat-header-bar">
+        <div class="chat-header-top">
+          <div class="chat-header-title">
+            <div class="eyebrow">VELOX // AI COACH</div>
+            <h1>Tanya Coach</h1>
+          </div>
+          <div class="chat-header-actions">
+            <div class="seg" id="aiModeSeg">
+              <button class="on" data-mode="offline">Offline</button>
+              <button data-mode="online">Online</button>
+            </div>
+            <button class="icon-btn-round" id="clearChatBtn" title="Hapus Chat"><i class="ph-bold ph-trash"></i></button>
+            <button class="icon-btn-round" id="aiSettingsToggle" title="API"><i class="ph-bold ph-gear"></i></button>
+          </div>
+        </div>
+        <p id="aiModeDesc" style="margin:5px 0 0; font-size:11px; color:var(--text-2);">Logika lokal instan di HP — gratis &amp; ringan.</p>
+
+        <div class="card" id="aiSettingsPanel" style="display:none; margin-top:8px; padding:11px; max-height:230px; overflow-y:auto;">
+          <div class="stack" style="gap:8px;">
+            <div class="input-box" style="padding:7px 10px;"><div class="ilbl">API Endpoint</div><input type="text" id="aiEndpoint" placeholder="https://api.groq.com/openai/v1/chat/completions"></div>
+            <div class="input-box" style="padding:7px 10px;"><div class="ilbl">Model</div><input type="text" id="aiModel" placeholder="openai/gpt-oss-20b"></div>
+            <div class="apikey-row">
+              <div class="ilbl" style="font-size:9.5px; color:var(--text-2);">API KEY</div>
+              <div class="apikey-display" id="apiKeyDisplayRow">
+                <span class="apikey-masked" id="apiKeyMasked">Default (Server)</span>
+                <button class="wp-edit-btn" id="apiKeyEditBtn"><i class="ph-bold ph-pencil-simple"></i></button>
+              </div>
+              <div class="apikey-edit" id="apiKeyEditRow" style="display:none;">
+                <input type="password" id="aiApiKeyInput" placeholder="Tempel API key…">
+                <button class="btn btn-orange" id="apiKeySaveBtn" style="width:auto; padding:7px 13px; font-size:12px;">Simpan</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chat-area" id="chatArea"></div>
+
+      <div class="chat-footer">
+        <div class="chat-sug-wrap">
+          <button class="chat-sug-chip" data-prompt="Catat latihan Bench Press 60kg 10 reps 3 set">Bench Press 60kg</button>
+          <button class="chat-sug-chip" data-prompt="Catat dropset Bicep Curl 15kg">Dropset Curl</button>
+          <button class="chat-sug-chip" data-prompt="Catat skipping 5 set 100 reps">Skipping 5x100</button>
+          <button class="chat-sug-chip" data-prompt="Catat lari 5km">Lari 5km</button>
+          <button class="chat-sug-chip" data-prompt="Isi jadwal jam 16:00 sampai 17:30 latihan dada">Jadwal 16:00</button>
+          <button class="chat-sug-chip" data-prompt="Tidur aku semalam 7.5 jam">Tidur 7.5j</button>
+        </div>
+
+        <div class="chat-photo-preview-wrap" id="chatPhotoPreviewWrap">
+          <img src="" id="chatPhotoThumb" class="chat-photo-thumb" alt="Preview">
+          <div class="chat-photo-info">
+            <div class="chat-photo-name" id="chatPhotoName">foto.jpg</div>
+            <div class="chat-photo-tag">Siap dianalisis AI Vision</div>
+          </div>
+          <button class="chat-photo-remove" id="chatPhotoRemoveBtn">×</button>
+        </div>
+
+        <div class="chat-input">
+          <button class="chat-attach-btn" id="chatPhotoBtn" title="Upload Foto"><i class="ph-bold ph-camera"></i></button>
+          <input type="file" id="chatPhotoInput" accept="image/*" style="display:none;">
+          <textarea id="chatInput" rows="1" placeholder="Tanya Coach atau suruh catat…"></textarea>
+          <button class="send" id="chatSendBtn" title="Kirim"><i class="ph-bold ph-arrow-up"></i></button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Floating Bottom Pill Dock (5 Priority Tabs) -->
+  <nav class="tab-bar">
+    <div class="tab-bar-inner" id="tabs">
+      <button class="tab-btn active" data-screen="home">
+        <i class="ph-fill ph-house"></i>
+        <span class="tlabel">Home</span>
+      </button>
+      <button class="tab-btn" data-screen="latihan">
+        <i class="ph-fill ph-barbell"></i>
+        <span class="tlabel">Latihan</span>
+      </button>
+      <button class="tab-btn" data-screen="cardio">
+        <i class="ph-fill ph-sneaker-move"></i>
+        <span class="tlabel">Lari</span>
+      </button>
+      <button class="tab-btn" data-screen="kalender">
+        <i class="ph-fill ph-chart-polar"></i>
+        <span class="tlabel">Progres</span>
+      </button>
+      <button class="tab-btn" data-screen="chat">
+        <i class="ph-fill ph-sparkle"></i>
+        <span class="tlabel">Coach</span>
+      </button>
+    </div>
+  </nav>
+</div>
+
+<!-- STRAVA & SMARTWATCH QUICK CONNECT MODAL -->
+<div class="modal-backdrop" id="stravaModal">
+  <div class="modal-sheet">
+    <div class="modal-head">
+      <div>
+        <div class="dot-font" style="font-size:10px; color:var(--orange);">VELOX // STRAVA &amp; SMARTWATCH</div>
+        <h2 style="font-size:19px; font-weight:700;">Koneksi Strava Mudah</h2>
+      </div>
+      <button class="icon-btn-round" id="stravaModalClose">×</button>
+    </div>
+
+    <div class="stack">
+      <div class="card card-tight" id="stravaStatusCard">
+        <div style="font-size:13px; font-weight:700;" id="stravaAthleteTitle">Belum terhubung ke Strava</div>
+        <div style="font-size:11.5px; color:var(--text-2); margin-top:3px;" id="stravaAthleteSub">Smartwatch tetap sinkron ke Strava seperti biasa—Velox otomatis menarik HR, split pace, dan peta rute dari jam kamu.</div>
+      </div>
+
+      <!-- Guided 1-Tap Setup Helpers -->
+      <div class="card card-tight" id="stravaSetupSteps" style="background:var(--surface-2);">
+        <div class="stack" style="gap:9px;">
+          <div class="guide-step">
+            <span class="step-badge">1</span>
+            <div>Buka halaman API Strava resmi lalu buat aplikasi gratis:
+              <div style="margin-top:5px; display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="mini-pill-btn strava" id="openStravaApiPageBtn"><i class="ph-bold ph-arrow-square-out"></i> Buka strava.com/settings/api</button>
+                <button class="mini-pill-btn" id="copyCallbackDomainBtn"><i class="ph-bold ph-copy"></i> Salin Callback Domain</button>
+              </div>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="step-badge">2</span>
+            <div>Isi <b>Authorization Callback Domain</b> dengan <code style="color:var(--orange-hi);">ferro-pwa.netlify.app</code>.</div>
+          </div>
+          <div class="guide-step">
+            <span class="step-badge">3</span>
+            <div>Salin <b>Client ID</b> &amp; <b>Client Secret</b> ke bawah sekali saja (token otomatis refresh).</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="input-pair" id="stravaCredsRow">
+        <div class="input-box"><div class="ilbl">Client ID</div><input type="text" id="stravaClientIdInput" placeholder="Contoh: 123456"></div>
+        <div class="input-box"><div class="ilbl">Client Secret</div><input type="password" id="stravaClientSecretInput" placeholder="••••••"></div>
+      </div>
+
+      <div class="toggle-row" id="rowStravaAutoUpload">
+        <span>Auto-upload rute GPS Velox ke Strava</span>
+        <div class="switch" data-switch="stravaAutoUpload"></div>
+      </div>
+
+      <button class="btn btn-orange" id="stravaConnectBtn"><i class="ph-bold ph-link"></i> Sambungkan Strava Sekarang</button>
+      <button class="btn btn-outline" id="stravaSyncNowBtn" style="display:none;"><i class="ph-bold ph-arrows-clockwise"></i> Sync Aktivitas Terbaru Strava</button>
+      <button class="btn btn-bone" id="stravaImportAllBtn" style="display:none;"><i class="ph-bold ph-clock-counter-clockwise"></i> Import Semua Riwayat Lama Strava</button>
+      <button class="danger-link" id="stravaDisconnectBtn" style="display:none; padding:5px;">Putuskan koneksi Strava</button>
+    </div>
+  </div>
+</div>
+
+<!-- PREMIUM ACTIVITY DETAIL SHEET (VELOX GPS & STRAVA ARCHIVE) -->
+<div class="modal-backdrop" id="runDetailModal">
+  <div class="modal-sheet" style="max-height:92dvh;">
+    <div class="modal-head">
+      <div>
+        <div class="dot-font" style="font-size:10px; color:var(--orange);" id="rdEyebrow">VELOX // ACTIVITY DETAIL</div>
+        <h2 style="font-size:19px; font-weight:700;" id="rdTitle">Detail Aktivitas</h2>
+        <div style="font-size:11px; color:var(--text-2); margin-top:2px;" id="rdDateDevice">—</div>
+      </div>
+      <button class="icon-btn-round" id="runDetailClose">×</button>
+    </div>
+
+    <div class="stack">
+      <div class="detail-map-box">
+        <div id="detailMapContainer"></div>
+      </div>
+
+      <div class="run-hero-readout" style="padding-top:6px;">
+        <div class="run-hero-dist" id="rdDist">0.00<span>KM</span></div>
+        <div class="run-hero-time">
+          <div class="tlbl">WAKTU GERAK</div>
+          <div class="tval" id="rdTime">00:00</div>
+        </div>
+      </div>
+
+      <div class="run-metrics-6" style="margin-top:0;">
+        <div class="rm-tile"><div class="rlbl">AVG PACE</div><div class="rval" id="rdPace">--'--"</div></div>
+        <div class="rm-tile"><div class="rlbl">BEST SPLIT</div><div class="rval" id="rdBestSplit">--'--"</div></div>
+        <div class="rm-tile"><div class="rlbl">SPEED</div><div class="rval" id="rdSpeed">0.0</div></div>
+        <div class="rm-tile"><div class="rlbl">HEART RATE</div><div class="rval" id="rdHr">—</div></div>
+        <div class="rm-tile"><div class="rlbl">ELEVASI</div><div class="rval" id="rdElev">+0m</div></div>
+        <div class="rm-tile"><div class="rlbl">KALORI / SPM</div><div class="rval" id="rdKcal">0</div></div>
+      </div>
+
+      <div class="zone-bar-wrap" style="margin-top:0;">
+        <div class="zone-bar-head">
+          <span class="dot-font" style="color:var(--orange);" id="rdZoneCode">Z2 · AEROBIC</span>
+          <span class="mono" style="color:var(--text-2);" id="rdZoneSub">Intensitas</span>
+        </div>
+        <div class="zone-track"><div class="zone-fill" id="rdZoneFill" style="width:45%"></div></div>
+      </div>
+
+      <div class="card card-tight" style="background:var(--surface-2);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <span class="dot-font" style="font-size:10px; color:var(--orange);">GRAFIK &amp; SPLIT PACE PER KM</span>
+          <span style="font-size:10.5px; color:var(--text-2);" id="rdSplitStatus"></span>
+        </div>
+        <div id="rdPaceChartWrap"></div>
+        <div id="rdSplitsWrap"></div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-outline" id="rdGpxBtn" style="flex:1;"><i class="ph-bold ph-file-arrow-down"></i> GPX</button>
+        <button class="btn btn-outline" id="rdShareBtn" style="flex:1; border-color:var(--border-orange); color:var(--orange-hi);"><i class="ph-bold ph-image"></i> Bagikan Foto</button>
+        <button class="btn btn-orange" id="rdStravaBtn" style="flex:1;"><i class="ph-bold ph-arrow-square-out"></i> Strava</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- SHARE ACTIVITY PHOTO CARD MODAL -->
+<div class="modal-backdrop" id="shareCardModal">
+  <div class="modal-sheet" style="max-height:92dvh;">
+    <div class="modal-head">
+      <div>
+        <div class="eyebrow">VELOX // SHARE CARD</div>
+        <h2 style="font-size:19px; font-weight:700;">Bagikan Foto Aktivitas</h2>
+      </div>
+      <button class="icon-btn-round" id="shareCardClose">×</button>
+    </div>
+
+    <div class="share-tpl-pills" id="shareTplPills">
+      <button class="share-tpl-btn active" data-tpl="solar">Solar Flare</button>
+      <button class="share-tpl-btn" data-tpl="photo">Foto + Telemetry</button>
+      <button class="share-tpl-btn" data-tpl="editorial">Editorial Hatch</button>
+    </div>
+
+    <div id="sharePhotoPickWrap" style="display:none; margin-bottom:10px;">
+      <input type="file" id="sharePhotoInput" accept="image/*" style="display:none;">
+      <button class="btn btn-outline" id="sharePhotoPickBtn" style="padding:9px;"><i class="ph-bold ph-camera"></i> Pilih Foto Latar Sendiri</button>
+    </div>
+
+    <div class="share-preview-box">
+      <img id="sharePreviewImg" class="share-preview-img" alt="Velox Share Card">
+    </div>
+
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-outline" id="shareDownloadBtn" style="flex:1;"><i class="ph-bold ph-download-simple"></i> Simpan PNG</button>
+      <button class="btn btn-orange" id="shareNativeBtn" style="flex:1;"><i class="ph-bold ph-share-network"></i> Bagikan</button>
+    </div>
+  </div>
+</div>
+
+<!-- SETTINGS MODAL (MODE, STREAK TARGET, AI, STRAVA, ABOUT) -->
+<div class="modal-backdrop" id="settingsModal">
+  <div class="modal-sheet" style="max-height:90dvh;">
+    <div class="modal-head">
+      <div>
+        <div class="eyebrow">VELOX // PREFERENCES</div>
+        <h2 style="font-size:19px; font-weight:700;">Pengaturan</h2>
+      </div>
+      <button class="icon-btn-round" id="settingsClose">×</button>
+    </div>
+
+    <div class="settings-group">
+      <div class="settings-group-title">Streak &amp; Target Mingguan</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Target Sesi per Minggu</div>
+          <div class="settings-row-sub">Streak mingguan tetap aktif jika target tercapai</div>
+        </div>
+        <select class="settings-select" id="setWeeklyTarget">
+          <option value="1">1 sesi/mgg</option>
+          <option value="2">2 sesi/mgg</option>
+          <option value="3">3 sesi/mgg</option>
+          <option value="4">4 sesi/mgg</option>
+          <option value="5">5 sesi/mgg</option>
+          <option value="6">6 sesi/mgg</option>
+          <option value="7">7 sesi/mgg</option>
+        </select>
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Target Lari Mingguan (KM)</div>
+          <div class="settings-row-sub">Patokan grafik mileage &amp; progress bar</div>
+        </div>
+        <input class="settings-input" type="number" id="setWeeklyKmTarget" min="5" max="200" step="1" style="width:76px; text-align:right;">
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Lock Screen Widget Card</div>
+          <div class="settings-row-sub">Tampilkan notifikasi status di layar kunci Android</div>
+        </div>
+        <button class="mini-pill-btn" id="setLockWidgetBtn">OFF</button>
+      </div>
+    </div>
+
+    <div class="settings-group">
+      <div class="settings-group-title">Integrasi &amp; Coach AI</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Strava &amp; Smartwatch</div>
+          <div class="settings-row-sub" id="setStravaStatus">Kelola OAuth &amp; sinkronisasi</div>
+        </div>
+        <button class="mini-pill-btn strava" id="setOpenStravaBtn">Atur</button>
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Model AI Coach</div>
+          <div class="settings-row-sub">Mendukung Tabel, YouTube &amp; Program Latihan</div>
+        </div>
+        <select class="settings-select" id="setAiModel">
+          <option value="llama-3.3-70b-versatile">Llama 3.3 70B (Pro)</option>
+          <option value="llama-3.1-8b-instant">Llama 3.1 8B (Cepat)</option>
+        </select>
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">API Endpoint &amp; Key</div>
+          <div class="settings-row-sub">Konfigurasi server Coach AI</div>
+        </div>
+        <button class="mini-pill-btn" id="setOpenAiConfigBtn">Konfigurasi</button>
+      </div>
+    </div>
+
+    <div class="settings-group">
+      <div class="settings-group-title">Tentang Velox</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Velox Sport Telemetry</div>
+          <div class="settings-row-sub">v4.0 · Foreground GPS · 3 Android Widgets · Tablet Ready</div>
+        </div>
+        <span class="mono" style="font-size:11px; color:var(--orange-hi);">v4.0</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

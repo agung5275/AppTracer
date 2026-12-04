@@ -1,0 +1,221 @@
+import { API_BASE, isNative, openOAuthUrl, closeExternalBrowser } from './native.js';
+
+const STRAVA_ENDPOINT = `${API_BASE}/.netlify/functions/strava`;
+
+export function decodePolyline(encoded) {
+  if (!encoded || typeof encoded !== 'string') return [];
+  const points = [];
+  let index = 0, lat = 0, lng = 0;
+  while (index < encoded.length) {
+    let b, shift = 0, result = 0;
+    do { b = encoded.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+    lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+    shift = 0; result = 0;
+    do { b = encoded.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+    lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+  return points;
+}
+
+export async function checkStravaServerEnv() {
+  try {
+    const res = await fetch(STRAVA_ENDPOINT);
+    const data = await res.json();
+    return !!(data && data.hasServerEnv);
+  } catch (_) {
+    return false;
+  }
+}
+
+export function buildStravaOAuthUrl(clientId) {
+  const state = isNative()
+    ? 'native'
+    : 'web:' + encodeURIComponent(window.location.origin + window.location.pathname);
+  const url = new URL(STRAVA_ENDPOINT);
+  url.searchParams.set('action', 'auth');
+  if (clientId) url.searchParams.set('client_id', clientId.trim());
+  url.searchParams.set('state', state);
+  return url.toString();
+}
+
+export async function startStravaConnect(stravaSettings) {
+  const url = buildStravaOAuthUrl(stravaSettings.clientId);
+  await openOAuthUrl(url);
+}
+
+export async function processStravaDeepLink(urlStr, stravaSettings) {
+  await closeExternalBrowser();
+  const parsed = new URL(urlStr.replace('ferro://', 'https://velox.local/'));
+  const err = parsed.searchParams.get('error');
+  if (err) throw new Error('Otorisasi Strava ditolak: ' + err);
+
+  const sessionRaw = parsed.searchParams.get('session');
+  if (sessionRaw) {
+    const sess = JSON.parse(decodeURIComponent(sessionRaw));
+    return {
+      accessToken: sess.access_token,
+      refreshToken: sess.refresh_token,
+      expiresAt: sess.expires_at,
+      athlete: sess.athlete || null
+    };
+  }
+
+  const code = parsed.searchParams.get('code');
+  if (!code) return null;
+
+  const res = await fetch(STRAVA_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'exchange',
+      client_id: stravaSettings.clientId || undefined,
+      client_secret: stravaSettings.clientSecret || undefined,
+      code
+    })
+  });
+  const data = await res.json();
+  if (!res.ok || !data.access_token) {
+    throw new Error(data.message || data.error || 'Gagal menukar token Strava. Periksa Client ID & Secret.');
+  }
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    expiresAt: data.expires_at,
+    athlete: data.athlete ? {
+      id: data.athlete.id,
+      firstname: data.athlete.firstname,
+      lastname: data.athlete.lastname,
+      profile: data.athlete.profile
+    } : null
+  };
+}
+
+export async function ensureFreshStravaToken(stravaSettings, saveCb) {
+  if (!stravaSettings.accessToken) throw new Error('Akun Strava belum terhubung.');
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (stravaSettings.expiresAt && stravaSettings.expiresAt - nowSec > 120) return stravaSettings.accessToken;
+  if (!stravaSettings.refreshToken) return stravaSettings.accessToken;
+
+  const res = await fetch(STRAVA_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'refresh',
+      client_id: stravaSettings.clientId || undefined,
+      client_secret: stravaSettings.clientSecret || undefined,
+      refresh_token: stravaSettings.refreshToken
+    })
+  });
+  const data = await res.json();
+  if (!res.ok || !data.access_token) throw new Error(data.error || 'Token Strava kedaluwarsa, sambungkan ulang.');
+  stravaSettings.accessToken = data.access_token;
+  stravaSettings.refreshToken = data.refresh_token || stravaSettings.refreshToken;
+  stravaSettings.expiresAt = data.expires_at;
+  if (saveCb) saveCb();
+  return stravaSettings.accessToken;
+}
+
+export function buildGpxXml(session) {
+  const sportLabel = session.sport === 'Ride' ? 'cycling' : session.sport === 'Walk' ? 'walking' : 'running';
+  const startIso = new Date(session.startedAt || Date.now()).toISOString();
+  const safeName = String(session.title || 'Velox Run').replace(/[<>&]/g, '');
+  const pts = (session.points || []).map((p) => {
+    const t = new Date(p.ts || Date.now()).toISOString();
+    const ele = p.alt != null ? `<ele>${Number(p.alt).toFixed(1)}</ele>` : '';
+    return `      <trkpt lat="${p.lat.toFixed(6)}" lon="${p.lng.toFixed(6)}">${ele}<time>${t}</time></trkpt>`;
+  }).join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Velox Sport App" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>${safeName}</name><time>${startIso}</time></metadata>
+  <trk>
+    <name>${safeName}</name>
+    <type>${sportLabel}</type>
+    <trkseg>
+${pts}
+    </trkseg>
+  </trk>
+</gpx>`;
+}
+
+export async function uploadGpsSessionToStrava(session, stravaSettings, saveCb) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  if (session.points && session.points.length >= 2) {
+    const gpx = buildGpxXml(session);
+    const res = await fetch(STRAVA_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upload_gpx',
+        access_token: accessToken,
+        gpx,
+        name: session.title || `Velox ${session.sport}`,
+        sport_type: session.sport || 'Run',
+        workout_type: session.workoutTypeCode != null ? session.workoutTypeCode : undefined,
+        description: `Tracked with Velox (${session.runType || session.sport || 'Run'}) · ${(session.distanceKm || 0).toFixed(2)} km · ${session.kcal || 0} kcal`
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || data.message || 'Gagal upload GPX ke Strava.');
+    return data;
+  }
+
+  return await createManualStravaActivity({
+    name: session.title || `Velox ${session.sport}`,
+    sport_type: session.sport || 'Run',
+    start_date_local: new Date(session.startedAt || Date.now()).toISOString(),
+    elapsed_time: Math.max(60, Math.round(session.durationSec || 600)),
+    distance: Math.round((session.distanceKm || 0) * 1000),
+    description: 'Logged via Velox Sport'
+  }, stravaSettings, saveCb);
+}
+
+export async function createManualStravaActivity(payload, stravaSettings, saveCb) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  const res = await fetch(STRAVA_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'create_activity', access_token: accessToken, ...payload })
+  });
+  const data = await res.json();
+  if (!res.ok || data.errors || data.error) throw new Error(data.message || data.error || 'Gagal mencatat ke Strava.');
+  return data;
+}
+
+export async function fetchStravaActivities(stravaSettings, saveCb, perPage = 50, page = 1) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  const res = await fetch(STRAVA_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'activities', access_token: accessToken, per_page: perPage, page })
+  });
+  const data = await res.json();
+  if (!res.ok || !Array.isArray(data)) throw new Error((data && (data.message || data.error)) || 'Gagal mengambil aktivitas Strava.');
+  return data;
+}
+
+export async function fetchStravaHistoryArchive(stravaSettings, saveCb, maxPages = 4, onProgress) {
+  const all = [];
+  const perPage = 50;
+  for (let p = 1; p <= maxPages; p++) {
+    if (onProgress) onProgress(p, all.length);
+    const batch = await fetchStravaActivities(stravaSettings, saveCb, perPage, p);
+    if (!batch.length) break;
+    all.push(...batch);
+    if (batch.length < perPage) break;
+  }
+  return all;
+}
+
+export async function fetchStravaActivityDetail(activityId, stravaSettings, saveCb) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  const res = await fetch(STRAVA_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'activity_detail', access_token: accessToken, activity_id: activityId })
+  });
+  const data = await res.json();
+  if (!res.ok || data.errors) throw new Error((data && data.message) || 'Gagal memuat detail split Strava.');
+  return data;
+}

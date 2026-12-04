@@ -1,0 +1,2153 @@
+import '@fontsource/dotgothic16/400.css';
+import '@fontsource/space-grotesk/400.css';
+import '@fontsource/space-grotesk/500.css';
+import '@fontsource/space-grotesk/600.css';
+import '@fontsource/space-grotesk/700.css';
+import '@fontsource/jetbrains-mono/500.css';
+import '@fontsource/jetbrains-mono/700.css';
+import '@phosphor-icons/web/regular';
+import '@phosphor-icons/web/bold';
+import '@phosphor-icons/web/fill';
+import './styles.css';
+
+import {
+  API_BASE,
+  isNative,
+  initNativeShell,
+  updateNativeWidget,
+  hapticTap,
+  openExternalUrl,
+  requestNativeNotificationPermission,
+  sendNativeNotification,
+  syncScheduledAlarms,
+  exportTextFileNative,
+  shareImageDataUrlNative
+} from './native.js';
+import {
+  checkStravaServerEnv,
+  decodePolyline,
+  startStravaConnect,
+  processStravaDeepLink,
+  buildGpxXml,
+  uploadGpsSessionToStrava,
+  fetchStravaActivities,
+  fetchStravaHistoryArchive,
+  fetchStravaActivityDetail
+} from './strava.js';
+import {
+  LiveGpsTracker,
+  RUN_WORKOUT_TYPES,
+  formatDurationHMS,
+  formatPaceFromSec,
+  formatPaceMinKm,
+  calcIntensityZone,
+  decimatePoints,
+  renderRouteSvgThumbnail,
+  renderSplitsTableHtml,
+  renderSplitsPaceChartSvg,
+  renderDetailRouteMap
+} from './gps.js';
+import { renderMarkdown } from './markdown.js';
+import { generateActivityShareCard } from './shareCard.js';
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function fmt(n) {
+  if (n == null || isNaN(n)) return '0';
+  return Number.isInteger(n) ? n.toLocaleString('id-ID') : (Math.round(n * 10) / 10).toLocaleString('id-ID');
+}
+function pad2(n) { return String(n).padStart(2, '0'); }
+function dateKeyYMD(y, m, d) { return y + '-' + pad2(m + 1) + '-' + pad2(d); }
+function keyFromDate(dt) { return dateKeyYMD(dt.getFullYear(), dt.getMonth(), dt.getDate()); }
+function isSameDate(a, b) { return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate(); }
+const DOW_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const DOW_EN_SHORT = ['MIN', 'SEN', 'SEL', 'RAB', 'KAM', 'JUM', 'SAB'];
+const DOW_MON_FIRST = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
+const DOW_SHORT = ['M', 'S', 'S', 'R', 'K', 'J', 'S'];
+const MONTH_ID_FULL = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const MONTH_ID_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Ags', 'Sep', 'Okt', 'Nov', 'Des'];
+
+const STORAGE_KEY = 'velox_app_state_v3';
+const LEGACY_KEY = 'ferro_app_state_v2';
+function loadSaved() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }
+}
+const saved = loadSaved();
+
+let saveRaf = null;
+function saveState() {
+  // Anti-bloat hygiene: keep GPS points compact and bound chat photo bloat
+  if (chatHistory.length > 120) chatHistory = chatHistory.slice(-120);
+  let photoCount = 0;
+  for (let i = chatHistory.length - 1; i >= 0; i--) {
+    if (chatHistory[i].photo) {
+      photoCount++;
+      if (photoCount > 12) chatHistory[i].photo = null;
+    }
+  }
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(fullStateObject())); } catch (e) {}
+  if (saveRaf) cancelAnimationFrame(saveRaf);
+  saveRaf = requestAnimationFrame(() => { syncVeloxNativeWidget(); });
+}
+
+if (!isNative() && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('./service-worker.js').catch(() => {}); });
+}
+
+let dailyLogs = (saved && saved.dailyLogs) ? saved.dailyLogs : {};
+function ensureDay(dateKey) {
+  if (!dailyLogs[dateKey]) dailyLogs[dateKey] = { cardio: { skipping: [], lari: [], treadmill: [] }, sleep: null, height: null, weight: null };
+  if (!dailyLogs[dateKey].cardio) dailyLogs[dateKey].cardio = { skipping: [], lari: [], treadmill: [] };
+  ['skipping', 'lari', 'treadmill'].forEach((t) => {
+    const v = dailyLogs[dateKey].cardio[t];
+    if (!Array.isArray(v)) dailyLogs[dateKey].cardio[t] = (v == null ? [] : [v]);
+  });
+  return dailyLogs[dateKey];
+}
+function cardioDayArray(dateKey, type) {
+  const rec = dailyLogs[dateKey];
+  if (!rec || !rec.cardio) return [];
+  const v = rec.cardio[type];
+  return Array.isArray(v) ? v : (v == null ? [] : [v]);
+}
+function cardioDayTotal(dateKey, type) {
+  const arr = cardioDayArray(dateKey, type);
+  return arr.length ? arr.reduce((a, b) => a + b, 0) : null;
+}
+
+let exerciseHistory = (saved && saved.exerciseHistory) ? saved.exerciseHistory : {};
+let exerciseTargets = (saved && saved.exerciseTargets) ? saved.exerciseTargets : {};
+Object.keys(exerciseTargets).forEach((k) => { if (typeof exerciseTargets[k] === 'number') exerciseTargets[k] = { weight: exerciseTargets[k], reps: 0 }; });
+let cardioTargets = (saved && saved.cardioTargets) ? saved.cardioTargets : { skipping: 2000, lari: 8, treadmill: 45 };
+let cardioSettings = (saved && saved.cardioSettings) ? saved.cardioSettings : { defaultDetail: false, reminder: false, lockScreenCard: false };
+let appSettings = Object.assign({ weeklyStreakTarget: 2, weeklyKmTarget: 15, mileagePeriod: 'week' }, (saved && saved.appSettings) || {});
+let aiSettings = (saved && saved.aiSettings)
+  ? saved.aiSettings
+  : { online: true, endpoint: 'https://api.groq.com/openai/v1/chat/completions', model: 'llama-3.3-70b-versatile', apiKey: '' };
+if (!aiSettings.model || aiSettings.model === 'openai/gpt-oss-20b' || aiSettings.model === 'llama-3.1-8b-instant' || aiSettings.model === 'llama3-8b-8192') {
+  aiSettings.model = 'llama-3.3-70b-versatile';
+}
+if (saved && saved.aiSettings && saved.aiSettings.online === undefined) aiSettings.online = true;
+
+let gpsSessions = (saved && Array.isArray(saved.gpsSessions)) ? saved.gpsSessions : [];
+let stravaSettings = (saved && saved.stravaSettings) ? saved.stravaSettings : {
+  clientId: '', clientSecret: '', accessToken: '', refreshToken: '', expiresAt: 0, athlete: null, autoUpload: false
+};
+let chatHistory = (saved && saved.chatHistory) ? saved.chatHistory : [
+  { role: 'ai', text: 'Halo! Aku Coach Velox. Catat latihan, lari, split pace, jadwal, atau tanya insight performamu di sini.' }
+];
+let uiState = (saved && saved.uiState) ? saved.uiState : { cardioType: 'lari_gps', range: 'harian', chartType: 'lari', selectedExercise: null, bodyMetric: 'sleep', progresSub: 'stats' };
+if (uiState.cardioType === 'gps' || uiState.cardioType === 'lari' || !uiState.cardioType) uiState.cardioType = 'lari_gps';
+
+let weekPlan = (saved && saved.weekPlan) ? saved.weekPlan.map((w) => ({ day: w.day, plan: w.plan, editing: false })) : [
+  { day: 'Senin', plan: 'Push Day', editing: false },
+  { day: 'Selasa', plan: 'Lari Tempo 5K', editing: false },
+  { day: 'Rabu', plan: 'Rest & Mobility', editing: false },
+  { day: 'Kamis', plan: 'Pull Day', editing: false },
+  { day: 'Jumat', plan: 'Cardio — Skipping', editing: false },
+  { day: 'Sabtu', plan: 'Long Run / Leg Day', editing: false },
+  { day: 'Minggu', plan: 'Rest', editing: false }
+];
+
+let schedule = (saved && saved.schedule) ? saved.schedule : [
+  { start: '06:00', end: '06:30', title: 'Sarapan & Hidrasi', cat: 'Rutin', done: true },
+  { start: '08:00', end: '17:00', title: 'Aktivitas Utama', cat: 'Kerja', done: false },
+  { start: '18:00', end: '19:00', title: 'Latihan / Lari Sore', cat: 'Latihan', done: false }
+];
+
+let today = new Date(); today.setHours(0, 0, 0, 0);
+let viewYear = today.getFullYear();
+let viewMonth = today.getMonth();
+let selectedDate = new Date(today);
+if (saved && saved.selectedDateKey) {
+  const parts = saved.selectedDateKey.split('-').map(Number);
+  if (parts.length === 3) {
+    selectedDate = new Date(parts[0], parts[1] - 1, parts[2]);
+    viewYear = parts[0]; viewMonth = parts[1] - 1;
+  }
+}
+
+let workoutSessions = (saved && saved.workoutSessions) ? saved.workoutSessions
+  : (saved && saved.exercises) ? { [keyFromDate(new Date())]: { title: 'Sesi Latihan', exercises: saved.exercises } }
+  : {};
+let exSeq = (saved && saved.exSeq) ? saved.exSeq : 3;
+let exercises = [];
+let currentSessionKey = null;
+
+function setProgresSubView(sub) {
+  uiState.progresSub = sub;
+  document.getElementById('progresSubNav').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.sub === sub));
+  document.getElementById('progresSubStats').style.display = sub === 'stats' ? 'flex' : 'none';
+  document.getElementById('progresSubCalendar').style.display = sub === 'calendar' ? 'flex' : 'none';
+  document.getElementById('progresSubJadwal').style.display = sub === 'jadwal' ? 'flex' : 'none';
+  if (sub === 'stats') { renderMonthlyDonutCard(); scheduleChartsRender(); }
+  if (sub === 'calendar') { renderCalendarGrid(); renderHeatmapAndBento(); }
+  if (sub === 'jadwal') { renderWeekPlan(); renderSchedule(); }
+}
+document.getElementById('progresSubNav').querySelectorAll('button').forEach((b) => {
+  b.addEventListener('click', () => { hapticTap('light'); setProgresSubView(b.dataset.sub); saveState(); });
+});
+
+function goToScreen(name) {
+  hapticTap('light');
+  let target = name;
+  if (name === 'jadwal') {
+    target = 'kalender';
+    setProgresSubView('jadwal');
+  }
+  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.screen === target));
+  document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === target));
+  if (target === 'home') renderHomeDashboard();
+  if (target === 'cardio' && currentCardioType === 'lari_gps' && gpsTracker) gpsTracker.initMap();
+  if (target === 'kalender') setProgresSubView(uiState.progresSub || 'stats');
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+  window.scrollTo(0, 0);
+}
+window.goToScreen = goToScreen;
+document.querySelectorAll('.tab-btn').forEach((btn) => btn.addEventListener('click', () => goToScreen(btn.dataset.screen)));
+
+function makeExclusive(containerEl, onChange) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      hapticTap('light');
+      containerEl.querySelectorAll('.chip').forEach((c) => c.classList.remove('on'));
+      chip.classList.add('on');
+      if (onChange) onChange(chip.dataset.type || chip.dataset.cat || chip.dataset.sport || chip.dataset.metric);
+    });
+  });
+}
+
+function showToast(msg) {
+  let toast = document.getElementById('appToast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'appToast';
+    toast.className = 'app-toast';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = msg;
+  toast.classList.add('show');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => { toast.classList.remove('show'); }, 2300);
+}
+
+/* =========================================================
+   STREAK MINGGUAN, 3-WIDGET ENGINE, MILEAGE CHART & HOME
+   ========================================================= */
+function buildGpsRunStatsByDay() {
+  const byDayKm = {};
+  const allGpsDays = new Set();
+  gpsSessions.forEach((g) => {
+    if (!g || !g.startedAt) return;
+    const dk = keyFromDate(new Date(g.startedAt));
+    allGpsDays.add(dk);
+    const isRun = !g.sport || g.sport === 'Run' || /run|lari|jog/i.test(String(g.rawSport || g.sport));
+    if (isRun && g.distanceKm > 0) {
+      byDayKm[dk] = (byDayKm[dk] || 0) + Number(g.distanceKm || 0);
+    }
+  });
+  return { byDayKm, allGpsDays };
+}
+
+function getRunKmForDateKey(dk, byDayKm) {
+  const manualOrLogged = cardioDayTotal(dk, 'lari') || 0;
+  const gpsKm = (byDayKm && byDayKm[dk]) || 0;
+  return Math.max(manualOrLogged, gpsKm);
+}
+
+function computeStreakStats() {
+  const { byDayKm, allGpsDays } = buildGpsRunStatsByDay();
+  const hasActivity = (dk) => dailyLogHasData(dk) || allGpsDays.has(dk);
+  const weeklyTarget = Math.max(1, parseInt(appSettings.weeklyStreakTarget || 2, 10));
+
+  const dow = today.getDay(); // 0=Sun..6=Sat
+  const monOffset = dow === 0 ? -6 : 1 - dow;
+  const thisMonday = new Date(today);
+  thisMonday.setDate(today.getDate() + monOffset);
+  thisMonday.setHours(0, 0, 0, 0);
+
+  let curStreak = 0, bestStreak = 0, run = 0;
+  for (let w = 51; w >= 0; w--) {
+    const wkStart = new Date(thisMonday);
+    wkStart.setDate(thisMonday.getDate() - w * 7);
+    let activeDays = 0;
+    for (let d = 0; d < 7; d++) {
+      const dt = new Date(wkStart);
+      dt.setDate(wkStart.getDate() + d);
+      if (dt <= today && hasActivity(keyFromDate(dt))) activeDays++;
+    }
+    if (activeDays >= weeklyTarget) {
+      run++;
+      if (run > bestStreak) bestStreak = run;
+    } else if (w > 0) {
+      run = 0;
+    }
+  }
+  curStreak = run;
+
+  const todayIdx = dow === 0 ? 6 : dow - 1;
+  let mask = '';
+  let weekActiveDays = 0;
+  let weekKm = 0;
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(thisMonday);
+    d.setDate(thisMonday.getDate() + i);
+    const dk = keyFromDate(d);
+    const active = hasActivity(dk);
+    if (active) weekActiveDays++;
+    mask += active ? '1' : '0';
+    weekKm += getRunKmForDateKey(dk, byDayKm);
+  }
+
+  const todayKey = keyFromDate(today);
+  const todaySets = workoutSessions[todayKey]
+    ? workoutSessions[todayKey].exercises.reduce((a, e) => a + (e.sets ? e.sets.length : 0), 0) : 0;
+  const todayKm = getRunKmForDateKey(todayKey, byDayKm);
+  const kmGoal = Math.max(5, Number(appSettings.weeklyKmTarget || 15));
+  const goalPct = Math.min(100, Math.round(
+    Math.min(1, weekActiveDays / weeklyTarget) * 65 +
+    Math.min(1, weekKm / kmGoal) * 35
+  ));
+
+  return { curStreak, bestStreak, mask, todayIdx, todaySets, todayKm, weekKm, weekActiveDays, weeklyTarget, goalPct };
+}
+
+function syncVeloxNativeWidget() {
+  const st = computeStreakStats();
+  const todayText = `${st.weekActiveDays}/${st.weeklyTarget} sesi mgg ini · ${st.todayKm.toFixed(1)} km hari ini`;
+  const latestRun = gpsSessions.find((g) => g.distanceKm > 0 && (!g.sport || g.sport === 'Run'));
+  const lastRunTxt = latestRun
+    ? `Terakhir: ${latestRun.distanceKm.toFixed(2)} km · ${formatPaceMinKm(latestRun.distanceKm, latestRun.durationSec)}/km`
+    : 'Belum ada sesi lari terbaru';
+  updateNativeWidget({
+    streak: st.curStreak,
+    todayText,
+    goalPct: st.goalPct,
+    daysMask: st.mask,
+    todayIdx: st.todayIdx,
+    weekKm: `${st.weekKm.toFixed(1)} KM`,
+    lastRun: lastRunTxt,
+    lockScreenCard: !!cardioSettings.lockScreenCard
+  });
+}
+
+function renderMileageCard() {
+  const barsEl = document.getElementById('mileageBars');
+  const totalEl = document.getElementById('mileageTotalKm');
+  const metaEl = document.getElementById('mileageMetaText');
+  const titleEl = document.getElementById('mileageTitle');
+  if (!barsEl || !totalEl) return;
+
+  const period = appSettings.mileagePeriod || 'week';
+  document.querySelectorAll('#mileagePeriodSwitch .mileage-tab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.period === period);
+  });
+
+  const { byDayKm } = buildGpsRunStatsByDay();
+  let buckets = [];
+  let periodStartMs = 0;
+
+  if (period === 'week') {
+    titleEl.textContent = 'Mileage Lari · Minggu Ini';
+    const dow = today.getDay();
+    const monOffset = dow === 0 ? -6 : 1 - dow;
+    const mon = new Date(today);
+    mon.setDate(today.getDate() + monOffset);
+    mon.setHours(0, 0, 0, 0);
+    periodStartMs = mon.getTime();
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(mon);
+      d.setDate(mon.getDate() + i);
+      const dk = keyFromDate(d);
+      buckets.push({ label: DOW_MON_FIRST[i], km: getRunKmForDateKey(dk, byDayKm), current: isSameDate(d, today) });
+    }
+  } else if (period === 'month') {
+    titleEl.textContent = `Mileage Lari · ${MONTH_ID_FULL[today.getMonth()]} ${today.getFullYear()}`;
+    const y = today.getFullYear(), m = today.getMonth();
+    const daysInM = new Date(y, m + 1, 0).getDate();
+    periodStartMs = new Date(y, m, 1).getTime();
+    const weekBuckets = [
+      { label: 'Mgg 1', start: 1, end: 7, km: 0 },
+      { label: 'Mgg 2', start: 8, end: 14, km: 0 },
+      { label: 'Mgg 3', start: 15, end: 21, km: 0 },
+      { label: 'Mgg 4', start: 22, end: 28, km: 0 }
+    ];
+    if (daysInM > 28) weekBuckets.push({ label: 'Mgg 5', start: 29, end: daysInM, km: 0 });
+    for (let d = 1; d <= daysInM; d++) {
+      const dk = dateKeyYMD(y, m, d);
+      const bi = Math.min(weekBuckets.length - 1, Math.floor((d - 1) / 7));
+      weekBuckets[bi].km += getRunKmForDateKey(dk, byDayKm);
+    }
+    const curBi = Math.min(weekBuckets.length - 1, Math.floor((today.getDate() - 1) / 7));
+    buckets = weekBuckets.map((b, i) => ({ label: b.label, km: b.km, current: i === curBi }));
+  } else {
+    titleEl.textContent = `Mileage Lari · Tahun ${today.getFullYear()}`;
+    const y = today.getFullYear();
+    periodStartMs = new Date(y, 0, 1).getTime();
+    for (let m = 0; m < 12; m++) {
+      const daysInM = new Date(y, m + 1, 0).getDate();
+      let sum = 0;
+      for (let d = 1; d <= daysInM; d++) sum += getRunKmForDateKey(dateKeyYMD(y, m, d), byDayKm);
+      buckets.push({ label: MONTH_ID_SHORT[m], km: sum, current: m === today.getMonth() });
+    }
+  }
+
+  const totalKm = buckets.reduce((a, b) => a + b.km, 0);
+  const maxKm = Math.max(1, ...buckets.map((b) => b.km));
+  let runSessions = 0, durSec = 0, distForPace = 0;
+  gpsSessions.forEach((g) => {
+    const isRun = !g.sport || g.sport === 'Run' || /run|lari|jog/i.test(String(g.rawSport || g.sport));
+    if (isRun && g.startedAt >= periodStartMs && g.distanceKm > 0) {
+      runSessions++;
+      if (g.durationSec > 0) { durSec += g.durationSec; distForPace += g.distanceKm; }
+    }
+  });
+
+  totalEl.textContent = totalKm.toFixed(2);
+  const avgPace = distForPace > 0 ? formatPaceMinKm(distForPace, durSec) : '--\'--"';
+  metaEl.textContent = `${runSessions} sesi GPS/Strava · avg ${avgPace}/km`;
+
+  barsEl.innerHTML = buckets.map((b) => {
+    const hPct = b.km > 0 ? Math.max(10, Math.round((b.km / maxKm) * 100)) : 4;
+    const valTxt = b.km > 0 ? (b.km >= 10 ? b.km.toFixed(0) : b.km.toFixed(1)) : '';
+    return `<div class="mileage-bar-col${b.current ? ' current' : ''}">
+      <div class="mileage-bar-val">${valTxt}</div>
+      <div class="mileage-bar-track">
+        <div class="mileage-bar-fill${b.km <= 0 ? ' muted' : ''}" style="height:${hPct}%"></div>
+      </div>
+      <div class="mileage-bar-lbl">${b.label}</div>
+    </div>`;
+  }).join('');
+}
+
+const mileageSwitchEl = document.getElementById('mileagePeriodSwitch');
+if (mileageSwitchEl) {
+  mileageSwitchEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-period]');
+    if (!btn) return;
+    hapticTap('light');
+    appSettings.mileagePeriod = btn.dataset.period;
+    renderMileageCard();
+    saveState();
+  });
+}
+
+function renderHomeDashboard() {
+  const hr = new Date().getHours();
+  const greet = hr < 11 ? 'Selamat Pagi' : hr < 15 ? 'Selamat Siang' : hr < 19 ? 'Selamat Sore' : 'Selamat Malam';
+  document.getElementById('homeGreeting').textContent = greet;
+
+  renderWeekRingStrip();
+  renderMileageCard();
+
+  const st = computeStreakStats();
+  const sevenAgo = Date.now() - 7 * 86400000;
+  let totalRunSec = 0, totalGpsKm = 0, gpsCount = 0;
+  gpsSessions.forEach((g) => {
+    if (g.startedAt >= sevenAgo && g.distanceKm > 0 && g.durationSec > 0 && (!g.sport || g.sport === 'Run')) {
+      totalRunSec += g.durationSec;
+      totalGpsKm += g.distanceKm;
+      gpsCount++;
+    }
+  });
+  document.getElementById('homeRunWeekKm').innerHTML = `${st.weekKm.toFixed(2)} <span style="font-family:var(--font-sans); font-size:15px; font-weight:700;">KM</span>`;
+  document.getElementById('homeRunAvgPace').textContent = totalGpsKm > 0 ? formatPaceMinKm(totalGpsKm, totalRunSec) : '--\'--"';
+  document.getElementById('homeRunCount').textContent = gpsCount;
+  document.getElementById('homeRunWatchTag').textContent = stravaSettings.accessToken ? 'Strava & Watch Aktif' : 'GPS & Strava Siap';
+
+  // Home Widget Preview Card (Weekly Streak)
+  document.getElementById('homeWidgetStreak').textContent = `${st.curStreak} MINGGU`;
+  document.getElementById('homeWidgetToday').textContent = `${st.weekActiveDays}/${st.weeklyTarget} sesi minggu ini · ${st.todayKm.toFixed(2)} km hari ini`;
+  document.getElementById('homeWidgetPct').textContent = `${st.goalPct}%`;
+  document.getElementById('homeWidgetBar').style.width = `${st.goalPct}%`;
+  document.getElementById('homeLockWidgetLbl').textContent = cardioSettings.lockScreenCard ? 'Lock Card: ON' : 'Lock Card: OFF';
+  document.getElementById('homeWidgetDays').innerHTML = DOW_MON_FIRST.map((lbl, i) => {
+    const done = st.mask[i] === '1';
+    const isT = i === st.todayIdx;
+    return `<div class="vw-day-item">
+      <div class="vw-dot${done ? ' done' : (isT ? ' today' : '')}">${done ? '✓' : ''}</div>
+      <span class="vw-day-lbl">${lbl}</span>
+    </div>`;
+  }).join('');
+
+  // Priority Tiles
+  const selKey = keyFromDate(selectedDate);
+  const planTxt = planTextForDate(selectedDate) || 'Sesi Latihan Bebas';
+  const doneSets = workoutSessions[selKey] ? workoutSessions[selKey].exercises.reduce((a, e) => a + e.sets.length, 0) : 0;
+  document.getElementById('homePlanTitle').textContent = planTxt;
+  document.getElementById('homePlanSub').textContent = `${doneSets} set tercatat`;
+
+  const nextAgenda = [...schedule].sort((a, b) => toMin(a.start) - toMin(b.start)).find((s) => !s.done);
+  document.getElementById('homeNextSchedTitle').textContent = nextAgenda ? nextAgenda.title : 'Semua agenda selesai';
+  document.getElementById('homeNextSchedTime').textContent = nextAgenda ? `${nextAgenda.start} – ${nextAgenda.end}` : 'Ketuk tambah jadwal';
+}
+
+document.getElementById('homeStartRunBtn').addEventListener('click', () => { switchCardioSubView('lari_gps'); goToScreen('cardio'); });
+document.getElementById('homePriorityWorkout').addEventListener('click', () => goToScreen('latihan'));
+document.getElementById('homePrioritySched').addEventListener('click', () => goToScreen('jadwal'));
+document.getElementById('homeToCalBtn').addEventListener('click', () => { setProgresSubView('calendar'); goToScreen('kalender'); });
+document.getElementById('homeLockWidgetToggle').addEventListener('click', toggleLockScreenWidget);
+document.getElementById('rowLockWidget').addEventListener('click', toggleLockScreenWidget);
+
+async function toggleLockScreenWidget() {
+  const next = !cardioSettings.lockScreenCard;
+  if (next) {
+    const ok = await requestNativeNotificationPermission();
+    cardioSettings.lockScreenCard = ok;
+    if (!ok) showToast('Izinkan notifikasi agar Lock Screen Card tampil');
+    else showToast('✓ Lock Screen Telemetry Card aktif');
+  } else {
+    cardioSettings.lockScreenCard = false;
+    showToast('Lock Screen Card dimatikan');
+  }
+  refreshSettingsUI();
+  saveState();
+  renderHomeDashboard();
+}
+
+function renderWeekRingStrip() {
+  const daysWrap = document.getElementById('mibroWeekDays');
+  if (!daysWrap) return;
+  const anchor = new Date(selectedDate);
+  const sunday = new Date(anchor);
+  sunday.setDate(anchor.getDate() - anchor.getDay());
+  const circum = 2 * Math.PI * 13;
+  let html = '';
+  for (let i = 0; i < 7; i++) {
+    const dt = new Date(sunday); dt.setDate(sunday.getDate() + i);
+    const dk = keyFromDate(dt);
+    const isActive = isSameDate(dt, selectedDate);
+    const sess = workoutSessions[dk];
+    const doneSets = sess ? sess.exercises.reduce((a, e) => a + e.sets.length, 0) : 0;
+    const cardioDone = (cardioDayTotal(dk, 'skipping') || 0) > 0 || (cardioDayTotal(dk, 'lari') || 0) > 0 || (cardioDayTotal(dk, 'treadmill') || 0) > 0;
+    let pct = Math.min(1, (doneSets > 0 ? Math.min(0.7, doneSets * 0.08) : 0) + (cardioDone ? 0.35 : 0));
+    const offset = circum * (1 - pct);
+    const strokeCol = isActive ? '#09090B' : (pct > 0 ? '#FF5516' : 'rgba(255,255,255,0.14)');
+    const trackCol = isActive ? 'rgba(9,9,11,0.22)' : 'rgba(255,255,255,0.08)';
+    html += `<button class="mw-day${isActive ? ' active' : ''}" data-key="${dk}">
+      <div class="mw-ring-box">
+        <svg viewBox="0 0 32 32">
+          <circle cx="16" cy="16" r="13" fill="none" stroke="${trackCol}" stroke-width="2.4"/>
+          <circle cx="16" cy="16" r="13" fill="none" stroke="${strokeCol}" stroke-width="2.4" stroke-dasharray="${circum.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" stroke-linecap="round"/>
+        </svg>
+        <span class="mw-ring-num">${dt.getDate()}</span>
+      </div>
+      <span class="mw-dow">${DOW_EN_SHORT[i]}</span>
+    </button>`;
+  }
+  daysWrap.innerHTML = html;
+  daysWrap.querySelectorAll('.mw-day').forEach((btn) => btn.addEventListener('click', () => selectDateByKey(btn.dataset.key, false)));
+
+  const selKey = keyFromDate(selectedDate);
+  const totalSets = workoutSessions[selKey] ? workoutSessions[selKey].exercises.reduce((a, e) => a + e.sets.length, 0) : 0;
+  const runKm = cardioDayTotal(selKey, 'lari') || 0;
+  const skipReps = cardioDayTotal(selKey, 'skipping') || 0;
+  const treadMin = cardioDayTotal(selKey, 'treadmill') || 0;
+  const estKcal = Math.round(totalSets * 18 + runKm * 62 + skipReps * 0.12 + treadMin * 9);
+  document.getElementById('kpiSetsVal').textContent = totalSets;
+  document.getElementById('kpiKcalVal').textContent = estKcal;
+  document.getElementById('kpiKmVal').textContent = runKm.toFixed(2);
+}
+
+/* =========================================================
+   LATIHAN + REST TIMER + DROPSET
+   ========================================================= */
+let restRemain = 90, restDuration = 90, restInt = null;
+function renderRestTimer() {
+  document.getElementById('restTimerReadout').textContent = `${pad2(Math.floor(restRemain / 60))}:${pad2(restRemain % 60)}`;
+  document.getElementById('restTimerBar').classList.toggle('running', !!restInt);
+  document.getElementById('restToggleBtn').textContent = restInt ? 'Stop' : 'Start';
+}
+document.querySelectorAll('.rest-preset-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    hapticTap('light');
+    clearInterval(restInt); restInt = null;
+    restDuration = parseInt(b.dataset.rest, 10); restRemain = restDuration;
+    renderRestTimer();
+  });
+});
+document.getElementById('restToggleBtn').addEventListener('click', () => {
+  hapticTap('medium');
+  if (restInt) {
+    clearInterval(restInt); restInt = null; restRemain = restDuration; renderRestTimer(); return;
+  }
+  if (restRemain <= 0) restRemain = restDuration;
+  restInt = setInterval(() => {
+    restRemain--;
+    if (restRemain <= 0) {
+      clearInterval(restInt); restInt = null; restRemain = 0;
+      hapticTap('success');
+      showToast('✓ Waktu istirahat selesai — lanjut set berikutnya!');
+    }
+    renderRestTimer();
+  }, 1000);
+  renderRestTimer();
+});
+
+function defaultSeedExercises() {
+  exSeq = Math.max(exSeq, 3);
+  return [
+    { id: 'ex1', name: 'Bench Press', sub: 'Barbell, flat', sets: [{ type: 'regular', reps: 10, beban: 50, rpe: 7 }, { type: 'regular', reps: 8, beban: 57.5, rpe: 8 }, { type: 'regular', reps: 8, beban: 60, rpe: 9 }] },
+    { id: 'ex2', name: 'Barbell Row', sub: 'Bent-over', sets: [{ type: 'regular', reps: 10, beban: 45, rpe: 7 }, { type: 'regular', reps: 10, beban: 50, rpe: 8 }] },
+    { id: 'ex3', name: 'Overhead Press', sub: 'Dumbbell, seated', sets: [] }
+  ];
+}
+function planTextForDate(dateObj) {
+  const entry = weekPlan.find((w) => w.day === DOW_ID[dateObj.getDay()]);
+  return entry ? entry.plan : '';
+}
+function loadWorkoutSessionForCurrentDate() {
+  currentSessionKey = keyFromDate(selectedDate);
+  if (!workoutSessions[currentSessionKey]) {
+    const isFirst = !saved && Object.keys(workoutSessions).length === 0 && isSameDate(selectedDate, today);
+    workoutSessions[currentSessionKey] = {
+      title: planTextForDate(selectedDate) || 'Sesi Latihan',
+      exercises: isFirst ? defaultSeedExercises() : []
+    };
+  }
+  exercises = workoutSessions[currentSessionKey].exercises;
+  const titleEl = document.getElementById('latihanSessionTitle');
+  if (titleEl) titleEl.textContent = workoutSessions[currentSessionKey].title || 'Sesi Latihan';
+  renderExercises(); renderSummary(); renderHomeDashboard();
+}
+function renderSummary() {
+  document.getElementById('summaryStrip').innerHTML = exercises.length
+    ? exercises.map((ex) =>
+        `<button class="summary-pill${ex.sets.length ? ' done' : ''}" data-target="${ex.id}">
+          <div class="spname">${esc(ex.name || 'Tanpa nama')}</div>
+          <div class="spstate">${ex.sets.length ? ex.sets.length + ' set · selesai' : 'Belum dicatat'}</div>
+        </button>`
+      ).join('')
+    : '<div style="font-size:12px; color:var(--text-3); padding:6px 2px;">Belum ada exercise tanggal ini.</div>';
+}
+function updateExerciseHistoryFor(ex) {
+  const dateKey = keyFromDate(selectedDate);
+  if (!ex.name) return;
+  const vals = [];
+  ex.sets.forEach((s) => {
+    if (s.type === 'dropset' || s.type === 'pyramid') (s.subs || []).forEach((sub) => { if ((sub.beban || 0) > 0 || (sub.reps || 0) > 0) vals.push({ beban: sub.beban || 0, reps: sub.reps || 0 }); });
+    else if ((s.beban || 0) > 0 || (s.reps || 0) > 0) vals.push({ beban: s.beban || 0, reps: s.reps || 0 });
+  });
+  if (!vals.length) { if (exerciseHistory[ex.name]) delete exerciseHistory[ex.name][dateKey]; return; }
+  if (!exerciseHistory[ex.name]) exerciseHistory[ex.name] = {};
+  exerciseHistory[ex.name][dateKey] = vals;
+}
+function normalizeSetEntry(x) { return (x != null && typeof x === 'object') ? { beban: x.beban || 0, reps: x.reps || 0 } : { beban: x || 0, reps: 0 }; }
+function topSetOf(entry) {
+  if (entry == null) return { beban: 0, reps: 0 };
+  const arr = Array.isArray(entry) ? entry.map(normalizeSetEntry) : [normalizeSetEntry(entry)];
+  return arr.length ? arr.reduce((a, b) => (b.beban > a.beban ? b : a), arr[0]) : { beban: 0, reps: 0 };
+}
+function dayMaxValue(entry) {
+  if (entry == null) return null;
+  const arr = Array.isArray(entry) ? entry : [entry];
+  return arr.length ? Math.max(...arr.map((x) => normalizeSetEntry(x).beban)) : null;
+}
+
+function renderExercises() {
+  const grid = document.getElementById('exerciseGrid');
+  grid.innerHTML = exercises.map((ex) => {
+    const head = ex.sets.length ? '<div class="set-row head"><span></span><span>Reps</span><span>Beban</span><span>RPE</span><span></span></div>' : '';
+    const rows = ex.sets.map((s, i) => {
+      if (s.type === 'dropset' || s.type === 'pyramid') {
+        const subRows = (s.subs || []).map((sub, si) =>
+          `<div class="set-row dropset-sub"><span class="set-num-arrow">›</span>
+            <input class="set-input mono" type="number" data-idx="${i}" data-sub="${si}" data-field="reps" value="${sub.reps}">
+            <input class="set-input mono" type="number" step="0.5" data-idx="${i}" data-sub="${si}" data-field="beban" value="${sub.beban}">
+            <input class="set-input mono" type="number" data-idx="${i}" data-sub="${si}" data-field="rpe" value="${sub.rpe}">
+            <button class="set-rm-btn" data-action="rmsub" data-idx="${i}" data-sub="${si}">×</button>
+          </div>`
+        ).join('');
+        return `<div class="set-row" style="border-top:1px solid var(--border);"><span class="set-num dropset">${i + 1}</span>
+          <span class="dot-font" style="grid-column:span 3; font-size:9.5px; color:var(--orange);">DROPSET</span>
+          <button class="set-rm-btn" data-action="rmset" data-idx="${i}">×</button></div>${subRows}
+          <button class="add-sub-btn" data-action="addsub" data-idx="${i}">+ level dropset</button>`;
+      }
+      return `<div class="set-row"><span class="set-num">${i + 1}</span>
+        <input class="set-input mono" type="number" data-idx="${i}" data-field="reps" value="${s.reps}">
+        <input class="set-input mono" type="number" step="0.5" data-idx="${i}" data-field="beban" value="${s.beban}">
+        <input class="set-input mono" type="number" data-idx="${i}" data-field="rpe" value="${s.rpe}">
+        <button class="set-rm-btn" data-action="rmset" data-idx="${i}">×</button></div>`;
+    }).join('');
+    return `<div class="exercise-block" data-id="${ex.id}">
+      <div class="ex-head">
+        <div style="flex:1; min-width:0;">
+          <input class="ex-name-input" data-field="name" value="${esc(ex.name)}" placeholder="Nama exercise">
+          <input class="ex-sub-input" data-field="sub" value="${esc(ex.sub)}" placeholder="cth: barbell, flat">
+        </div>
+        <span class="set-count-pill">${ex.sets.length} set</span>
+        <button class="ex-del-btn" data-action="rmex">×</button>
+      </div>${head}${rows}
+      <div style="display:flex; gap:8px; margin:10px 15px 14px;">
+        <button class="add-set-btn" style="flex:1;" data-action="addset">+ Tambah Set</button>
+        <button class="add-set-btn" style="flex:1; border-color:var(--border-orange); color:var(--orange-hi);" data-action="adddropset">+ Dropset</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+document.getElementById('exerciseGrid').addEventListener('click', (e) => {
+  const block = e.target.closest('.exercise-block'); if (!block) return;
+  const ex = exercises.find((x) => x.id === block.dataset.id); if (!ex) return;
+  if (e.target.closest('[data-action="addset"]')) { hapticTap('light'); ex.sets.push({ type: 'regular', reps: 0, beban: 0, rpe: 0 }); renderExercises(); renderSummary(); renderHomeDashboard(); saveState(); return; }
+  if (e.target.closest('[data-action="adddropset"]')) { hapticTap('light'); ex.sets.push({ type: 'dropset', subs: [{ reps: 0, beban: 0, rpe: 0 }, { reps: 0, beban: 0, rpe: 0 }, { reps: 0, beban: 0, rpe: 0 }] }); renderExercises(); renderSummary(); renderHomeDashboard(); saveState(); return; }
+  if (e.target.closest('[data-action="addsub"]')) { ex.sets[parseInt(e.target.closest('[data-action="addsub"]').dataset.idx, 10)].subs.push({ reps: 0, beban: 0, rpe: 0 }); renderExercises(); saveState(); return; }
+  if (e.target.closest('[data-action="rmsub"]')) {
+    const b = e.target.closest('[data-action="rmsub"]'); const i = parseInt(b.dataset.idx, 10);
+    ex.sets[i].subs.splice(parseInt(b.dataset.sub, 10), 1); if (!ex.sets[i].subs.length) ex.sets.splice(i, 1);
+    updateExerciseHistoryFor(ex); renderExercises(); renderSummary(); renderHomeDashboard(); scheduleChartsRender(); saveState(); return;
+  }
+  if (e.target.closest('[data-action="rmset"]')) {
+    ex.sets.splice(parseInt(e.target.closest('[data-action="rmset"]').dataset.idx, 10), 1);
+    updateExerciseHistoryFor(ex); renderExercises(); renderSummary(); renderHomeDashboard(); scheduleChartsRender(); saveState(); return;
+  }
+  if (e.target.closest('[data-action="rmex"]')) {
+    const rmIdx = exercises.findIndex((x) => x.id === ex.id); if (rmIdx > -1) exercises.splice(rmIdx, 1);
+    renderExercises(); renderSummary(); renderHomeDashboard(); scheduleChartsRender(); saveState();
+  }
+});
+document.getElementById('exerciseGrid').addEventListener('input', (e) => {
+  const block = e.target.closest('.exercise-block'); if (!block) return;
+  const ex = exercises.find((x) => x.id === block.dataset.id); if (!ex) return;
+  if (e.target.matches('[data-field="name"]')) {
+    const oldName = ex.name, newName = e.target.value;
+    if (oldName !== newName) {
+      if (exerciseHistory[oldName]) { exerciseHistory[newName] = exerciseHistory[oldName]; delete exerciseHistory[oldName]; }
+      if (exerciseTargets[oldName] != null) { exerciseTargets[newName] = exerciseTargets[oldName]; delete exerciseTargets[oldName]; }
+      if (uiState.selectedExercise === oldName) uiState.selectedExercise = newName;
+    }
+    ex.name = newName; renderSummary(); scheduleChartsRender(); saveState(); return;
+  }
+  if (e.target.matches('[data-field="sub"]')) { ex.sub = e.target.value; saveState(); return; }
+  if (e.target.dataset.idx != null && e.target.dataset.field) {
+    const set = ex.sets[parseInt(e.target.dataset.idx, 10)]; if (!set) return;
+    const val = parseFloat(e.target.value) || 0;
+    if ((set.type === 'dropset' || set.type === 'pyramid') && e.target.dataset.sub != null) set.subs[parseInt(e.target.dataset.sub, 10)][e.target.dataset.field] = val;
+    else set[e.target.dataset.field] = val;
+    if (e.target.dataset.field === 'beban' || e.target.dataset.field === 'reps') { updateExerciseHistoryFor(ex); scheduleChartsRender(); }
+    saveState();
+  }
+});
+document.getElementById('addExerciseBtn').addEventListener('click', () => {
+  hapticTap('light'); exSeq++; const id = 'ex' + exSeq;
+  exercises.push({ id, name: 'Exercise Baru', sub: '', sets: [] });
+  renderExercises(); renderSummary(); saveState();
+  const el = document.querySelector('[data-id="' + id + '"]'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+});
+document.getElementById('summaryStrip').addEventListener('click', (e) => {
+  const pill = e.target.closest('.summary-pill'); if (!pill) return;
+  const target = document.querySelector('[data-id="' + pill.dataset.target + '"]'); if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+});
+
+/* =========================================================
+   UNIFIED LARI & GPS TRACKER + STRAVA / SMARTWATCH SYNC
+   ========================================================= */
+let gpsTracker = null;
+let expandedRunId = null;
+
+function updateStravaUIStatus() {
+  const connected = !!stravaSettings.accessToken;
+  [document.getElementById('stravaHeaderBtn'), document.getElementById('stravaTrackBtn')].forEach((b) => b && b.classList.toggle('connected', connected));
+  const label = connected && stravaSettings.athlete ? `${stravaSettings.athlete.firstname || 'Strava'}` : (connected ? 'Strava ✓' : 'Strava');
+  document.getElementById('stravaHeaderLbl').textContent = label;
+  document.getElementById('stravaTrackLbl').textContent = label;
+  document.getElementById('stravaRowStatus').textContent = connected ? 'Terhubung ✓' : 'Atur →';
+
+  const ath = stravaSettings.athlete;
+  document.getElementById('stravaAthleteTitle').textContent = connected
+    ? (ath ? `Terhubung: ${ath.firstname || ''} ${ath.lastname || ''}` : 'Akun Strava Terhubung')
+    : 'Belum terhubung ke Strava';
+  document.getElementById('stravaAthleteSub').textContent = connected
+    ? 'Aktivitas dari jam smartwatch (Mibro/Garmin/dll) yang masuk Strava bisa ditarik otomatis ke Velox lengkap dengan HR & split pace.'
+    : 'Smartwatch tetap konek ke Strava seperti biasa—Velox menarik HR, split pace & rute dari Strava sekaligus bisa upload rute GPS HP.';
+
+  document.getElementById('stravaSyncNowBtn').style.display = connected ? 'flex' : 'none';
+  document.getElementById('stravaImportAllBtn').style.display = connected ? 'flex' : 'none';
+  document.getElementById('stravaDisconnectBtn').style.display = connected ? 'block' : 'none';
+  document.querySelector('[data-switch="stravaAutoUpload"]').classList.toggle('on', !!stravaSettings.autoUpload);
+}
+
+async function openStravaModal() {
+  document.getElementById('stravaClientIdInput').value = stravaSettings.clientId || '';
+  document.getElementById('stravaClientSecretInput').value = stravaSettings.clientSecret || '';
+  updateStravaUIStatus();
+  document.getElementById('stravaModal').classList.add('show');
+  const hasServer = await checkStravaServerEnv();
+  if (hasServer) {
+    document.getElementById('stravaSetupSteps').style.display = 'none';
+    document.getElementById('stravaCredsRow').style.display = 'none';
+  }
+}
+function closeStravaModal() { document.getElementById('stravaModal').classList.remove('show'); }
+document.getElementById('stravaHeaderBtn').addEventListener('click', openStravaModal);
+document.getElementById('stravaTrackBtn').addEventListener('click', openStravaModal);
+document.getElementById('rowStravaSettings').addEventListener('click', openStravaModal);
+document.getElementById('stravaModalClose').addEventListener('click', closeStravaModal);
+document.getElementById('stravaModal').addEventListener('click', (e) => { if (e.target.id === 'stravaModal') closeStravaModal(); });
+document.getElementById('openStravaApiPageBtn').addEventListener('click', () => openExternalUrl('https://www.strava.com/settings/api'));
+document.getElementById('copyCallbackDomainBtn').addEventListener('click', () => {
+  if (navigator.clipboard) navigator.clipboard.writeText('ferro-pwa.netlify.app').catch(() => {});
+  showToast('✓ Domain ferro-pwa.netlify.app disalin');
+});
+document.getElementById('rowStravaAutoUpload').addEventListener('click', () => { stravaSettings.autoUpload = !stravaSettings.autoUpload; saveState(); updateStravaUIStatus(); });
+document.getElementById('stravaConnectBtn').addEventListener('click', async () => {
+  stravaSettings.clientId = document.getElementById('stravaClientIdInput').value.trim();
+  stravaSettings.clientSecret = document.getElementById('stravaClientSecretInput').value.trim();
+  saveState();
+  const hasServer = await checkStravaServerEnv();
+  if (!stravaSettings.clientId && !hasServer) { showToast('Masukkan Strava Client ID terlebih dahulu'); return; }
+  try { await startStravaConnect(stravaSettings); } catch (err) { showToast(err.message || 'Gagal membuka Strava'); }
+});
+document.getElementById('stravaDisconnectBtn').addEventListener('click', () => {
+  stravaSettings.accessToken = ''; stravaSettings.refreshToken = ''; stravaSettings.expiresAt = 0; stravaSettings.athlete = null;
+  saveState(); updateStravaUIStatus(); showToast('Koneksi Strava diputus');
+});
+
+function normalizeStravaSport(rawType) {
+  const s = String(rawType || '');
+  if (/run|trail/i.test(s)) return 'Run';
+  if (/ride|cycl|bike/i.test(s)) return 'Ride';
+  if (/walk|hike/i.test(s)) return 'Walk';
+  return s || 'Workout';
+}
+
+async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5) {
+  let added = 0;
+  for (let i = 0; i < acts.length; i++) {
+    const a = acts[i];
+    if (gpsSessions.find((g) => g.stravaId === a.id)) continue;
+    const distKm = Math.round(((a.distance || 0) / 1000) * 100) / 100;
+    const durSec = a.moving_time || a.elapsed_time || 0;
+    const startedAt = new Date(a.start_date_local || a.start_date || Date.now()).getTime();
+    const sport = normalizeStravaSport(a.sport_type || a.type);
+
+    let splits = [];
+    let deviceName = a.device_name || 'Strava / Watch';
+    let avgHr = a.average_heartrate ? Math.round(a.average_heartrate) : null;
+    let maxHr = a.max_heartrate ? Math.round(a.max_heartrate) : null;
+    let kcal = Math.round(a.kilojoules || (distKm > 0 ? distKm * 62 : (durSec / 60) * 7));
+    let pts = decodePolyline(a.map && a.map.summary_polyline);
+    let detailLoaded = false;
+
+    if (i < fetchTopDetailsCount) {
+      try {
+        const det = await fetchStravaActivityDetail(a.id, stravaSettings, saveState);
+        if (det.device_name) deviceName = det.device_name;
+        if (det.average_heartrate) avgHr = Math.round(det.average_heartrate);
+        if (det.max_heartrate) maxHr = Math.round(det.max_heartrate);
+        if (det.calories) kcal = Math.round(det.calories);
+        if (det.map && det.map.summary_polyline) pts = decodePolyline(det.map.summary_polyline);
+        if (Array.isArray(det.splits_metric)) {
+          splits = det.splits_metric.map((sp) => ({
+            km: sp.split,
+            timeSec: sp.moving_time || sp.elapsed_time || 0,
+            paceSec: sp.distance > 100 ? Math.round(((sp.moving_time || sp.elapsed_time) / (sp.distance / 1000))) : 0,
+            elevDelta: sp.elevation_difference || 0
+          }));
+        }
+        detailLoaded = true;
+      } catch (_) {}
+    }
+
+    gpsSessions.push({
+      id: 'strava_' + a.id,
+      stravaId: a.id,
+      stravaSynced: true,
+      detailLoaded,
+      source: deviceName,
+      sport,
+      rawSport: a.sport_type || a.type || sport,
+      title: a.name || 'Strava Activity',
+      startedAt,
+      durationSec: durSec,
+      distanceKm: distKm,
+      avgPaceSec: distKm > 0.05 ? Math.round(durSec / distKm) : 0,
+      avgSpeedKmh: durSec > 0 ? Math.round((distKm / (durSec / 3600)) * 10) / 10 : 0,
+      cadence: a.average_cadence ? Math.round(a.average_cadence * 2) : 0,
+      elevGain: Math.round(a.total_elevation_gain || 0),
+      kcal,
+      avgHr,
+      maxHr,
+      splits,
+      points: decimatePoints(pts, 200)
+    });
+
+    if (distKm > 0 && (sport === 'Run' || sport === 'Walk')) {
+      ensureDay(keyFromDate(new Date(startedAt))).cardio.lari.push(distKm);
+    }
+    added++;
+  }
+  gpsSessions.sort((a, b) => b.startedAt - a.startedAt);
+  // Keep archive fast & bounded (up to 250 sessions)
+  if (gpsSessions.length > 250) gpsSessions = gpsSessions.slice(0, 250);
+  saveState(); renderGpsSessions(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
+  return added;
+}
+
+async function handleSyncFromStrava() {
+  if (!stravaSettings.accessToken) { openStravaModal(); return; }
+  try {
+    showToast('Menarik aktivitas terbaru Strava…');
+    const acts = await fetchStravaActivities(stravaSettings, saveState, 25, 1);
+    const added = await importStravaActivityBatch(acts, 5);
+    showToast(added > 0 ? `✓ ${added} aktivitas terbaru disinkronkan` : 'Semua aktivitas terbaru sudah sinkron');
+  } catch (err) {
+    showToast(err.message || 'Gagal sync Strava');
+  }
+}
+
+async function handleImportFullStravaArchive() {
+  if (!stravaSettings.accessToken) { openStravaModal(); return; }
+  try {
+    showToast('Mengambil semua riwayat olahraga lama dari Strava…');
+    const acts = await fetchStravaHistoryArchive(stravaSettings, saveState, 4, (page, count) => {
+      showToast(`Mengunduh arsip Strava hal. ${page} (${count} aktivitas)…`);
+    });
+    const added = await importStravaActivityBatch(acts, 3);
+    closeStravaModal();
+    showToast(added > 0 ? `✓ ${added} riwayat olahraga Strava berhasil diimpor!` : `Arsip lengkap (${acts.length} aktivitas sudah ada di Velox)`);
+  } catch (err) {
+    showToast(err.message || 'Gagal mengimpor riwayat lama Strava');
+  }
+}
+
+document.getElementById('stravaSyncNowBtn').addEventListener('click', handleSyncFromStrava);
+document.getElementById('stravaPullBtn').addEventListener('click', handleSyncFromStrava);
+document.getElementById('stravaImportAllBtn').addEventListener('click', handleImportFullStravaArchive);
+document.getElementById('stravaArchiveBtn').addEventListener('click', handleImportFullStravaArchive);
+
+document.getElementById('toggleManualRunBtn').addEventListener('click', () => {
+  const b = document.getElementById('manualRunQuickBox');
+  b.style.display = b.style.display === 'none' ? 'block' : 'none';
+});
+document.getElementById('manRunSaveBtn').addEventListener('click', () => {
+  const km = parseFloat(document.getElementById('manRunKm').value) || 0;
+  const mins = parseFloat(document.getElementById('manRunMin').value) || 0;
+  if (km <= 0) { showToast('Isi jarak lari terlebih dahulu'); return; }
+  const durSec = Math.round(mins * 60);
+  const avgPaceSec = durSec > 0 ? Math.round(durSec / km) : 0;
+  const fullKms = Math.floor(km);
+  const splits = [];
+  for (let i = 1; i <= fullKms; i++) splits.push({ km: i, timeSec: avgPaceSec, paceSec: avgPaceSec, elevDelta: 0 });
+  const sess = {
+    id: 'run_' + Date.now(),
+    sport: gpsTracker ? gpsTracker.sport : 'Run',
+    source: 'Manual Log',
+    title: `Lari Manual ${km} km`,
+    startedAt: Date.now(),
+    durationSec: durSec,
+    distanceKm: km,
+    avgPaceSec,
+    avgSpeedKmh: durSec > 0 ? Math.round((km / (durSec / 3600)) * 10) / 10 : 0,
+    cadence: 0, elevGain: 0, kcal: Math.round(km * 62), avgHr: null, maxHr: null, splits, points: [], stravaSynced: false
+  };
+  gpsSessions.unshift(sess);
+  ensureDay(keyFromDate(selectedDate)).cardio.lari.push(km);
+  document.getElementById('manualRunQuickBox').style.display = 'none';
+  saveState(); renderGpsSessions(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
+  showToast(`✓ Lari ${km} km dicatat`);
+});
+
+function initGpsModule() {
+  document.getElementById('liveSplitsContainer').innerHTML = renderSplitsTableHtml([]);
+  document.getElementById('gpsTargetRunLbl').textContent = `Target: ${cardioTargets.lari || 8} km`;
+
+  gpsTracker = new LiveGpsTracker({
+    mapContainerId: 'gpsMapContainer',
+    onTick: (st) => {
+      document.getElementById('gpsStatusBadge').classList.toggle('live', st.state === 'running');
+      document.getElementById('gpsStatusText').textContent = st.state === 'running' ? 'GPS LIVE' : st.state === 'paused' ? 'JEDA' : 'GPS SIAP';
+      document.getElementById('gpsAccBadge').textContent = st.accuracy != null ? `AKURASI: ±${st.accuracy}m` : 'AKURASI: —';
+      document.getElementById('gpsDistVal').innerHTML = `${st.distanceKm.toFixed(2)}<span>KM</span>`;
+      document.getElementById('gpsTimerVal').textContent = formatDurationHMS(st.durationSec);
+
+      const avgPaceSec = st.distanceKm > 0.03 ? st.durationSec / st.distanceKm : 0;
+      document.getElementById('gpsAvgPaceVal').textContent = formatPaceFromSec(avgPaceSec);
+      document.getElementById('gpsCurPaceVal').textContent = formatPaceFromSec(st.currentPaceSec);
+      document.getElementById('gpsSpeedVal').innerHTML = `${(st.speedKmh || 0).toFixed(1)} <span style="font-size:10px; color:var(--text-2);">km/j</span>`;
+      document.getElementById('gpsCadenceVal').innerHTML = `${st.cadence || 0} <span style="font-size:10px; color:var(--text-2);">spm</span>`;
+      document.getElementById('gpsElevVal').innerHTML = `+${Math.round(st.elevGain)} <span style="font-size:10px; color:var(--text-2);">m</span>`;
+
+      const lastW = getLastKnownField('weight', selectedDate) || 68;
+      const kcal = gpsTracker ? gpsTracker.estimatedKcal(lastW) : 0;
+      document.getElementById('gpsKcalVal').innerHTML = `${kcal} <span style="font-size:10px; color:var(--text-2);">kcal</span>`;
+
+      const zone = calcIntensityZone(st.currentPaceSec || avgPaceSec, null);
+      document.getElementById('gpsZoneCode').textContent = `${zone.code} · ${zone.label.toUpperCase()}`;
+      document.getElementById('gpsZoneFill').style.width = `${zone.pct}%`;
+      document.getElementById('liveSplitsContainer').innerHTML = renderSplitsTableHtml(st.splits);
+    }
+  });
+}
+
+makeExclusive(document.getElementById('gpsSportSwitch'), (sport) => { if (gpsTracker) gpsTracker.sport = sport; });
+
+document.getElementById('gpsStartBtn').addEventListener('click', async () => {
+  try {
+    await gpsTracker.start();
+    document.getElementById('gpsControlsIdle').style.display = 'none';
+    document.getElementById('gpsControlsActive').style.display = 'flex';
+    document.getElementById('gpsPauseBtn').innerHTML = '<i class="ph-fill ph-pause"></i> Jeda';
+  } catch (err) { showToast(err.message || 'Gagal memulai GPS'); }
+});
+document.getElementById('gpsPauseBtn').addEventListener('click', async () => {
+  if (gpsTracker.state === 'running') { await gpsTracker.pause(); document.getElementById('gpsPauseBtn').innerHTML = '<i class="ph-fill ph-play"></i> Lanjut'; }
+  else if (gpsTracker.state === 'paused') { await gpsTracker.resume(); document.getElementById('gpsPauseBtn').innerHTML = '<i class="ph-fill ph-pause"></i> Jeda'; }
+});
+document.getElementById('gpsStopBtn').addEventListener('click', async () => {
+  const session = await gpsTracker.stopAndCollect(getLastKnownField('weight', selectedDate) || 68);
+  document.getElementById('gpsControlsIdle').style.display = 'flex';
+  document.getElementById('gpsControlsActive').style.display = 'none';
+  gpsSessions.unshift(session);
+  if (session.distanceKm > 0) ensureDay(keyFromDate(new Date(session.startedAt))).cardio.lari.push(session.distanceKm);
+  expandedRunId = session.id;
+  saveState(); renderGpsSessions(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
+  showToast(`✓ Lari tersimpan (${session.distanceKm.toFixed(2)} km)`);
+
+  if (stravaSettings.autoUpload && stravaSettings.accessToken) {
+    try {
+      const res = await uploadGpsSessionToStrava(session, stravaSettings, saveState);
+      session.stravaSynced = true; session.stravaId = res.id || res.activity_id || 'uploaded';
+      saveState(); renderGpsSessions(); showToast('✓ Otomatis ter-upload ke Strava!');
+    } catch (err) { showToast('Tersimpan lokal (Upload Strava: ' + err.message + ')'); }
+  }
+});
+
+let runHistoryFilter = 'all';
+let currentDetailSession = null;
+
+document.getElementById('runHistoryFilter').querySelectorAll('.chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    hapticTap('light');
+    document.getElementById('runHistoryFilter').querySelectorAll('.chip').forEach((c) => c.classList.remove('on'));
+    chip.classList.add('on');
+    runHistoryFilter = chip.dataset.filter || 'all';
+    renderGpsSessions();
+  });
+});
+
+function renderGpsSessions() {
+  const wrap = document.getElementById('gpsSessionList');
+  if (!wrap) return;
+  const filtered = gpsSessions.filter((s) => {
+    if (runHistoryFilter === 'all') return true;
+    if (runHistoryFilter === 'Other') return !['Run', 'Ride', 'Walk'].includes(s.sport);
+    return s.sport === runHistoryFilter;
+  });
+  const countEl = document.getElementById('runHistoryCount');
+  if (countEl) countEl.textContent = filtered.length;
+
+  if (!filtered.length) {
+    wrap.innerHTML = `<div class="card card-tight" style="text-align:center; color:var(--text-3); font-size:12px;">
+      ${gpsSessions.length ? 'Tidak ada aktivitas pada kategori ini.' : 'Belum ada rekaman lari. Mulai GPS di atas atau klik <b>+ Riwayat Lama</b> untuk impor aktivitas Strava sebelumnya.'}
+    </div>`;
+    return;
+  }
+  wrap.innerHTML = filtered.map((s) => {
+    const dt = new Date(s.startedAt);
+    const dateTxt = `${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]} ${dt.getFullYear()} · ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    const pace = s.distanceKm > 0.05 ? `${formatPaceMinKm(s.distanceKm, s.durationSec)}/km` : (s.rawSport || s.sport);
+    const hrBadge = s.avgHr ? ` · ♥ ${s.avgHr}` : '';
+    const distPart = s.distanceKm > 0 ? `${(s.distanceKm || 0).toFixed(2)} km · ` : '';
+
+    return `<div class="gps-session-card perf-card" data-gid="${esc(s.id)}">
+      <div class="gps-session-main">
+        ${renderRouteSvgThumbnail(s.points)}
+        <div class="gps-session-info">
+          <div class="gps-session-title">
+            <span>${esc(s.title)}</span>
+            <span class="gps-source-tag">${esc(s.source || s.sport)}</span>
+          </div>
+          <div class="gps-session-meta">${distPart}${formatDurationHMS(s.durationSec)} · ${pace}${hrBadge}</div>
+          <div style="font-size:10.5px; color:var(--text-3); margin-top:2px;">${dateTxt}</div>
+        </div>
+      </div>
+      <div class="gps-session-actions">
+        <button class="mini-pill-btn" data-gact="detail" data-gid="${esc(s.id)}"><i class="ph-bold ph-chart-line-up"></i> Detail &amp; Split</button>
+        <button class="mini-pill-btn ${s.stravaSynced ? 'synced' : 'strava'}" data-gact="strava" data-gid="${esc(s.id)}">${s.stravaSynced ? '<i class="ph-bold ph-check"></i> Strava' : '<i class="ph-bold ph-upload-simple"></i> Strava'}</button>
+        <button class="mini-pill-btn" data-gact="gpx" data-gid="${esc(s.id)}"><i class="ph-bold ph-file-arrow-down"></i> GPX</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function populateRunDetailModal(s) {
+  const dt = new Date(s.startedAt);
+  const dateStr = `${DOW_ID[dt.getDay()]}, ${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]} ${dt.getFullYear()} · ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  document.getElementById('rdEyebrow').textContent = `VELOX // ${String(s.rawSport || s.sport || 'ACTIVITY').toUpperCase()}`;
+  document.getElementById('rdTitle').textContent = s.title || 'Aktivitas';
+  document.getElementById('rdDateDevice').textContent = `${dateStr} · ${s.source || 'Velox'}`;
+  document.getElementById('rdDist').innerHTML = `${(s.distanceKm || 0).toFixed(2)}<span>KM</span>`;
+  document.getElementById('rdTime').textContent = formatDurationHMS(s.durationSec || 0);
+
+  const avgPaceSec = s.distanceKm > 0.05 ? Math.round((s.durationSec || 0) / s.distanceKm) : 0;
+  const splitPaces = (s.splits || []).map((x) => x.paceSec).filter((p) => p > 0);
+  const bestSplitSec = splitPaces.length ? Math.min(...splitPaces) : 0;
+
+  document.getElementById('rdPace').textContent = formatPaceFromSec(avgPaceSec);
+  document.getElementById('rdBestSplit').textContent = bestSplitSec ? formatPaceFromSec(bestSplitSec) : '--\'--"';
+  document.getElementById('rdSpeed').innerHTML = `${(s.avgSpeedKmh || 0).toFixed(1)} <span style="font-size:10px; color:var(--text-2);">km/j</span>`;
+  document.getElementById('rdHr').innerHTML = s.avgHr ? `${s.avgHr} <span style="font-size:10px; color:var(--text-2);">bpm</span>` : '—';
+  document.getElementById('rdElev').innerHTML = `+${Math.round(s.elevGain || 0)}<span style="font-size:10px; color:var(--text-2);">m</span>`;
+  document.getElementById('rdKcal').innerHTML = `${s.kcal || 0}<span style="font-size:10px; color:var(--text-2);"> kcal</span>`;
+
+  const zone = calcIntensityZone(avgPaceSec, s.avgHr);
+  document.getElementById('rdZoneCode').textContent = `${zone.code} · ${zone.label.toUpperCase()}`;
+  document.getElementById('rdZoneSub').textContent = s.avgHr ? `Avg ${s.avgHr} / Max ${s.maxHr || s.avgHr} bpm` : (s.cadence ? `${s.cadence} spm` : 'Berdasarkan Pace');
+  document.getElementById('rdZoneFill').style.width = `${zone.pct}%`;
+
+  document.getElementById('rdPaceChartWrap').innerHTML = renderSplitsPaceChartSvg(s.splits || []);
+  document.getElementById('rdSplitsWrap').innerHTML = renderSplitsTableHtml(s.splits || []);
+
+  const stravaBtn = document.getElementById('rdStravaBtn');
+  if (s.stravaId && s.stravaId !== 'uploaded') {
+    stravaBtn.innerHTML = '<i class="ph-bold ph-arrow-square-out"></i> Buka di Strava';
+  } else if (s.stravaSynced) {
+    stravaBtn.innerHTML = '<i class="ph-bold ph-check"></i> Tersinkron Strava';
+  } else {
+    stravaBtn.innerHTML = '<i class="ph-bold ph-upload-simple"></i> Upload Strava';
+  }
+}
+
+async function openRunDetailModal(sess) {
+  currentDetailSession = sess;
+  hapticTap('light');
+  populateRunDetailModal(sess);
+  document.getElementById('rdSplitStatus').textContent = '';
+  document.getElementById('runDetailModal').classList.add('show');
+  setTimeout(() => renderDetailRouteMap('detailMapContainer', sess.points || []), 120);
+
+  // Lazy-fetch detailed splits, device name, calories, and full HR from Strava on first open
+  if (sess.stravaId && sess.stravaId !== 'uploaded' && !sess.detailLoaded && stravaSettings.accessToken) {
+    document.getElementById('rdSplitStatus').textContent = 'Memuat split Strava…';
+    try {
+      const det = await fetchStravaActivityDetail(sess.stravaId, stravaSettings, saveState);
+      if (det.device_name) sess.source = det.device_name;
+      if (det.average_heartrate) sess.avgHr = Math.round(det.average_heartrate);
+      if (det.max_heartrate) sess.maxHr = Math.round(det.max_heartrate);
+      if (det.calories) sess.kcal = Math.round(det.calories);
+      if (det.map && det.map.summary_polyline && (!sess.points || sess.points.length < 2)) {
+        sess.points = decimatePoints(decodePolyline(det.map.summary_polyline), 220);
+      }
+      if (Array.isArray(det.splits_metric)) {
+        sess.splits = det.splits_metric.map((sp) => ({
+          km: sp.split,
+          timeSec: sp.moving_time || sp.elapsed_time || 0,
+          paceSec: sp.distance > 100 ? Math.round(((sp.moving_time || sp.elapsed_time) / (sp.distance / 1000))) : 0,
+          elevDelta: sp.elevation_difference || 0
+        }));
+      }
+      sess.detailLoaded = true;
+      saveState();
+      if (currentDetailSession && currentDetailSession.id === sess.id) {
+        populateRunDetailModal(sess);
+        renderDetailRouteMap('detailMapContainer', sess.points || []);
+        document.getElementById('rdSplitStatus').textContent = '✓ Data lengkap Strava';
+      }
+      renderGpsSessions();
+    } catch (_) {
+      document.getElementById('rdSplitStatus').textContent = '';
+    }
+  }
+}
+
+function closeRunDetailModal() { document.getElementById('runDetailModal').classList.remove('show'); }
+document.getElementById('runDetailClose').addEventListener('click', closeRunDetailModal);
+document.getElementById('runDetailModal').addEventListener('click', (e) => { if (e.target.id === 'runDetailModal') closeRunDetailModal(); });
+document.getElementById('rdGpxBtn').addEventListener('click', async () => {
+  if (!currentDetailSession) return;
+  await exportTextFileNative(`velox-${currentDetailSession.id}.gpx`, buildGpxXml(currentDetailSession), 'application/gpx+xml');
+  showToast('✓ File .GPX siap dibagikan');
+});
+document.getElementById('rdStravaBtn').addEventListener('click', async () => {
+  if (!currentDetailSession) return;
+  if (currentDetailSession.stravaId && currentDetailSession.stravaId !== 'uploaded') {
+    await openExternalUrl(`https://www.strava.com/activities/${currentDetailSession.stravaId}`);
+    return;
+  }
+  if (!stravaSettings.accessToken) { closeRunDetailModal(); openStravaModal(); return; }
+  if (currentDetailSession.stravaSynced) { showToast('Sudah tersinkron ke Strava'); return; }
+  try {
+    showToast('Mengunggah ke Strava…');
+    const res = await uploadGpsSessionToStrava(currentDetailSession, stravaSettings, saveState);
+    currentDetailSession.stravaSynced = true;
+    currentDetailSession.stravaId = res.id || res.activity_id || 'uploaded';
+    saveState(); populateRunDetailModal(currentDetailSession); renderGpsSessions();
+    showToast('✓ Berhasil upload ke Strava');
+  } catch (err) { showToast(err.message || 'Gagal upload ke Strava'); }
+});
+
+document.getElementById('gpsSessionList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-gact]');
+  const card = e.target.closest('.gps-session-card');
+  const gid = (btn && btn.dataset.gid) || (card && card.dataset.gid);
+  const sess = gpsSessions.find((x) => x.id === gid);
+  if (!sess) return;
+
+  if (!btn || btn.dataset.gact === 'detail') {
+    openRunDetailModal(sess);
+  } else if (btn.dataset.gact === 'gpx') {
+    e.stopPropagation();
+    await exportTextFileNative(`velox-${sess.id}.gpx`, buildGpxXml(sess), 'application/gpx+xml');
+    showToast('✓ File .GPX siap dibagikan');
+  } else if (btn.dataset.gact === 'strava') {
+    e.stopPropagation();
+    if (!stravaSettings.accessToken) { openStravaModal(); return; }
+    if (sess.stravaSynced && sess.stravaId && sess.stravaId !== 'uploaded') {
+      await openExternalUrl(`https://www.strava.com/activities/${sess.stravaId}`);
+      return;
+    }
+    if (sess.stravaSynced) { showToast('Aktivitas sudah sinkron dengan Strava'); return; }
+    try {
+      showToast('Mengunggah ke Strava…');
+      const res = await uploadGpsSessionToStrava(sess, stravaSettings, saveState);
+      sess.stravaSynced = true; sess.stravaId = res.id || res.activity_id || 'uploaded';
+      saveState(); renderGpsSessions(); showToast('✓ Berhasil upload ke Strava');
+    } catch (err) { showToast(err.message || 'Gagal upload ke Strava'); }
+  }
+});
+
+/* =========================================================
+   CARDIO (SKIPPING & TREADMILL)
+   ========================================================= */
+const cardioData = {
+  skipping: { unit: 'reps', aLabel: 'Jumlah Set', bLabel: 'Reps / Set', aDefault: 5, bDefault: 300, aStep: 1, bStep: 1, mode: 'multiply', rincianLabel: 'Rincian Set', detailLabel: 'Detail per-set', chips: [320, 310, 300, 290, 280] },
+  treadmill: { unit: 'menit', bUnit: 'km', aLabel: 'Durasi (menit)', bLabel: 'Jarak (km)', aDefault: 30, bDefault: 4, aStep: 1, bStep: 0.1, mode: 'direct', rincianLabel: 'Rincian Treadmill', detailLabel: 'Detail per-interval', chips: [10, 12, 10] }
+};
+let currentCardioType = uiState.cardioType || 'lari_gps';
+const RING_CIRC = 2 * Math.PI * 52;
+document.getElementById('cardioRing').style.strokeDasharray = RING_CIRC + ' ' + RING_CIRC;
+
+function switchCardioSubView(type) {
+  const norm = (type === 'lari' || type === 'gps') ? 'lari_gps' : type;
+  currentCardioType = norm; uiState.cardioType = norm;
+  const isRun = norm === 'lari_gps';
+  document.getElementById('gpsPanel').style.display = isRun ? 'flex' : 'none';
+  document.getElementById('manualCardioPanel').style.display = isRun ? 'none' : 'block';
+  document.getElementById('cardioTypeSwitch').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.type === norm));
+  if (isRun && gpsTracker) requestAnimationFrame(() => gpsTracker.initMap());
+  else if (!isRun) { refreshRingkasFields(); updateDetailLabelButton(); buildDetailRows(3); refreshCardioDisplay(); }
+  saveState();
+}
+
+function renderRing(total, target) {
+  const pct = target > 0 ? Math.max(0, Math.min(total / target, 1)) : 0;
+  document.getElementById('cardioRing').style.strokeDashoffset = RING_CIRC * (1 - pct);
+  document.getElementById('cardioPct').textContent = Math.round(pct * 100) + '% dari target harian';
+  document.getElementById('cardioAchieveBadge').style.display = (target > 0 && total >= target) ? 'block' : 'none';
+}
+
+function refreshCardioDisplay() {
+  if (!cardioData[currentCardioType]) return;
+  const d = cardioData[currentCardioType];
+  const dateKey = keyFromDate(selectedDate);
+  const arr = cardioDayArray(dateKey, currentCardioType);
+  const total = arr.reduce((a, b) => a + b, 0);
+  document.getElementById('cardioBigNum').textContent = fmt(total);
+  document.getElementById('cardioBigLbl').textContent = d.unit + ' · ' + currentCardioType;
+  renderRing(total, cardioTargets[currentCardioType]);
+  document.getElementById('cardioTargetInput').value = cardioTargets[currentCardioType];
+  document.getElementById('cardioTargetUnit').textContent = d.unit;
+  document.getElementById('cardioSetChips').innerHTML = arr.length === 0
+    ? '<span style="font-size:12px; color:var(--text-3);">Belum ada data tanggal ini.</span>'
+    : arr.map((v, i) => `<div class="set-chip"><span class="sn">S${i + 1}</span>${fmt(v)} ${d.unit}<button class="set-chip-del" data-action="delsess" data-idx="${i}">×</button></div>`).join('') +
+      `<div class="set-chip">Total <b style="margin-left:4px; color:var(--orange-hi);">${fmt(total)} ${d.unit}</b></div>`;
+  const day = ensureDay(dateKey);
+  if (day.cardioSets && Array.isArray(day.cardioSets[currentCardioType]) && day.cardioSets[currentCardioType].length > 0) {
+    detailSetRows.innerHTML = ''; day.cardioSets[currentCardioType].forEach((val) => addDetailRow(val)); recalcDetail();
+  }
+}
+
+const rkA = document.getElementById('rkA'), rkB = document.getElementById('rkB');
+function recalcRingkas() {
+  const d = cardioData[currentCardioType] || cardioData.skipping;
+  const a = parseFloat(rkA.value) || 0, b = parseFloat(rkB.value) || 0;
+  const total = d.mode === 'multiply' ? a * b : a;
+  document.getElementById('rkTotalLine').innerHTML = d.mode === 'multiply' ? `Total: <b>${fmt(total)}</b> ${d.unit}` : `Total: <b>${fmt(a)}</b> ${d.unit} · ${fmt(b)} ${d.bUnit}`;
+  return total;
+}
+function refreshRingkasFields() {
+  const d = cardioData[currentCardioType]; if (!d) return;
+  document.getElementById('rkALabel').textContent = d.aLabel; document.getElementById('rkBLabel').textContent = d.bLabel;
+  document.getElementById('rincianLabel').textContent = d.rincianLabel;
+  rkA.step = d.aStep; rkB.step = d.bStep; rkA.value = d.aDefault; rkB.value = d.bDefault; recalcRingkas();
+}
+rkA.addEventListener('input', recalcRingkas); rkB.addEventListener('input', recalcRingkas);
+function updateDetailLabelButton() {
+  const d = cardioData[currentCardioType] || cardioData.skipping;
+  document.querySelector('#logModeToggle [data-mode="detail"]').textContent = d.detailLabel;
+  document.getElementById('dtUnit').textContent = d.unit;
+}
+makeExclusive(document.getElementById('cardioTypeSwitch'), (type) => switchCardioSubView(type));
+
+let logMode = 'ringkas';
+const logModeToggle = document.getElementById('logModeToggle');
+function setLogMode(mode, skipSync) {
+  logMode = mode;
+  logModeToggle.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  document.getElementById('ringkasForm').style.display = mode === 'ringkas' ? 'flex' : 'none';
+  document.getElementById('detailForm').style.display = mode === 'detail' ? 'flex' : 'none';
+  if (!skipSync) { cardioSettings.defaultDetail = (mode === 'detail'); saveState(); }
+  refreshSettingsUI();
+}
+logModeToggle.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => setLogMode(b.dataset.mode)));
+
+function refreshSettingsUI() {
+  document.querySelector('[data-switch="defaultDetail"]').classList.toggle('on', !!cardioSettings.defaultDetail);
+  document.querySelector('[data-switch="reminder"]').classList.toggle('on', !!cardioSettings.reminder);
+  document.querySelector('[data-switch="lockScreenCard"]').classList.toggle('on', !!cardioSettings.lockScreenCard);
+}
+document.getElementById('rowDefaultDetail').addEventListener('click', () => {
+  cardioSettings.defaultDetail = !cardioSettings.defaultDetail;
+  setLogMode(cardioSettings.defaultDetail ? 'detail' : 'ringkas');
+  showToast(cardioSettings.defaultDetail ? '✓ Default: Detail per-set' : '✓ Default: Ringkas');
+});
+document.getElementById('rowReminder').addEventListener('click', async () => {
+  const targetState = !cardioSettings.reminder;
+  if (targetState) {
+    const granted = await requestNativeNotificationPermission();
+    cardioSettings.reminder = granted; refreshSettingsUI(); saveState();
+    if (granted) { await sendNativeNotification('Velox Reminder Aktif', 'Pengingat jadwal harian kamu sudah aktif.'); await syncScheduledAlarms(schedule, true); showToast('✓ Pengingat aktif'); }
+    else showToast('Izin notifikasi belum diaktifkan');
+  } else { cardioSettings.reminder = false; refreshSettingsUI(); saveState(); await syncScheduledAlarms(schedule, false); showToast('Pengingat dimatikan'); }
+});
+
+const detailSetRows = document.getElementById('detailSetRows');
+function recalcDetail() {
+  const inputs = detailSetRows.querySelectorAll('input'); let total = 0;
+  inputs.forEach((i) => { total += parseFloat(i.value) || 0; });
+  document.getElementById('dtTotal').textContent = fmt(total); document.getElementById('dtCount').textContent = inputs.length;
+}
+function buildDetailRows(count) {
+  const d = cardioData[currentCardioType] || cardioData.skipping;
+  detailSetRows.innerHTML = ''; for (let i = 0; i < count; i++) addDetailRow(d.chips[i] !== undefined ? d.chips[i] : '');
+  recalcDetail();
+}
+function addDetailRow(value) {
+  const idx = detailSetRows.children.length + 1;
+  const row = document.createElement('div'); row.className = 'detail-set-row';
+  row.innerHTML = `<span class="dsn">Set ${idx}</span><div class="input-box"><input type="number" value="${value !== undefined ? value : ''}" placeholder="0"></div><button class="rm-btn">×</button>`;
+  row.querySelector('input').addEventListener('input', recalcDetail);
+  row.querySelector('.rm-btn').addEventListener('click', () => { row.remove(); detailSetRows.querySelectorAll('.detail-set-row').forEach((r, i) => { r.querySelector('.dsn').textContent = 'Set ' + (i + 1); }); recalcDetail(); });
+  detailSetRows.appendChild(row);
+}
+document.getElementById('detailAddRowBtn').addEventListener('click', () => { addDetailRow(''); recalcDetail(); });
+document.getElementById('cardioTargetInput').addEventListener('input', function () {
+  if (!cardioData[currentCardioType]) return;
+  cardioTargets[currentCardioType] = parseFloat(this.value) || 1;
+  renderRing(cardioDayTotal(keyFromDate(selectedDate), currentCardioType) || 0, cardioTargets[currentCardioType]); saveState();
+});
+document.getElementById('cardioSaveBtn').addEventListener('click', () => {
+  if (!cardioData[currentCardioType]) return;
+  hapticTap('success');
+  const d = cardioData[currentCardioType], dateKey = keyFromDate(selectedDate), day = ensureDay(dateKey);
+  if (!day.cardioSets) day.cardioSets = {};
+  let total;
+  if (logMode === 'ringkas') {
+    total = recalcRingkas(); const a = parseFloat(rkA.value) || 0;
+    day.cardioSets[currentCardioType] = d.mode === 'multiply' ? Array(Math.max(1, Math.round(a))).fill(parseFloat(rkB.value) || 0) : [total];
+  } else {
+    const inputs = Array.from(detailSetRows.querySelectorAll('input')).map((i) => parseFloat(i.value) || 0);
+    total = inputs.reduce((a, b) => a + b, 0); day.cardioSets[currentCardioType] = inputs;
+  }
+  const arr = day.cardio[currentCardioType];
+  if (arr.length === 1) arr[0] = total; else if (arr.length > 1) arr[arr.length - 1] = total; else arr.push(total);
+  saveState(); refreshCardioDisplay(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
+  showToast(`✓ Tersimpan: ${fmt(total)} ${d.unit}`);
+});
+document.getElementById('cardioClearBtn').addEventListener('click', () => {
+  if (!cardioData[currentCardioType]) return;
+  const day = ensureDay(keyFromDate(selectedDate)); day.cardio[currentCardioType] = []; if (day.cardioSets) day.cardioSets[currentCardioType] = [];
+  saveState(); detailSetRows.innerHTML = ''; buildDetailRows(3); refreshCardioDisplay(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
+});
+document.getElementById('cardioSetChips').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-action="delsess"]'); if (!b || !cardioData[currentCardioType]) return;
+  ensureDay(keyFromDate(selectedDate)).cardio[currentCardioType].splice(parseInt(b.dataset.idx, 10), 1);
+  saveState(); refreshCardioDisplay(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
+});
+
+/* =========================================================
+   DATE, KALENDER, HEATMAP & DIAGONAL HATCH CHARTS
+   ========================================================= */
+function formatDateFull(dt) { return dt.getDate() + ' ' + MONTH_ID_SHORT[dt.getMonth()] + ' ' + dt.getFullYear(); }
+function formatDateShort(dt) { return dt.getDate() + ' ' + MONTH_ID_SHORT[dt.getMonth()]; }
+
+function updateDateDisplays() {
+  const full = formatDateFull(selectedDate), short = formatDateShort(selectedDate), isT = isSameDate(selectedDate, today);
+  document.getElementById('nothingBigDay').textContent = pad2(selectedDate.getDate());
+  document.getElementById('selectedDateLabel').textContent = MONTH_ID_FULL[selectedDate.getMonth()].toUpperCase() + ' ' + selectedDate.getFullYear();
+  document.getElementById('selectedDateSub').textContent = DOW_ID[selectedDate.getDay()].toUpperCase() + (isT ? ' · HARI INI' : '');
+  document.getElementById('bioDateTag').textContent = short;
+  document.getElementById('cardioLogDate').textContent = full + (isT ? ' (hari ini)' : '');
+  document.getElementById('chipsDateTag').textContent = short;
+  document.getElementById('jadwalDateLabel').textContent = full + (isT ? ' (hari ini)' : '');
+  document.getElementById('latihanLogDate').textContent = full + (isT ? ' (hari ini)' : '');
+  refreshCardioDisplay(); refreshBioInputs(); loadWorkoutSessionForCurrentDate();
+}
+
+function dailyLogHasData(key) {
+  const rec = dailyLogs[key], sess = workoutSessions[key];
+  const workoutHas = sess && sess.exercises && sess.exercises.some((e) => e.sets && e.sets.length > 0);
+  const cardioHas = rec && rec.cardio && Object.values(rec.cardio).some((v) => (Array.isArray(v) ? v.length > 0 : v != null));
+  const bioHas = rec && (rec.sleep != null || rec.height != null || rec.weight != null);
+  const gpsHas = gpsSessions.some((g) => keyFromDate(new Date(g.startedAt)) === key);
+  return !!(workoutHas || cardioHas || bioHas || gpsHas);
+}
+
+function renderCalendarGrid() {
+  const grid = document.getElementById('calGrid');
+  const firstOfMonth = new Date(viewYear, viewMonth, 1);
+  const startW = firstOfMonth.getDay();
+  const daysInM = new Date(viewYear, viewMonth + 1, 0).getDate();
+  const daysPrev = new Date(viewYear, viewMonth, 0).getDate();
+  let html = DOW_SHORT.map((d) => `<div class="cal-dow">${d}</div>`).join('');
+  for (let i = startW - 1; i >= 0; i--) html += `<button class="cal-day muted" disabled>${daysPrev - i}</button>`;
+  for (let d = 1; d <= daysInM; d++) {
+    const dt = new Date(viewYear, viewMonth, d), key = keyFromDate(dt);
+    html += `<button class="cal-day${dailyLogHasData(key) ? ' has-data' : ''}${isSameDate(dt, today) ? ' today' : ''}${isSameDate(dt, selectedDate) ? ' selected' : ''}" data-key="${key}">${d}</button>`;
+  }
+  const trailing = (7 - ((startW + daysInM) % 7)) % 7;
+  for (let d = 1; d <= trailing; d++) html += `<button class="cal-day muted" disabled>${d}</button>`;
+  grid.innerHTML = html;
+  document.getElementById('calMonthLabel').textContent = MONTH_ID_FULL[viewMonth].toUpperCase() + ' ' + viewYear;
+  grid.querySelectorAll('.cal-day:not([disabled])').forEach((btn) => btn.addEventListener('click', () => selectDateByKey(btn.dataset.key, false)));
+}
+function refreshCalendarDots() { renderCalendarGrid(); renderHeatmapAndBento(); renderMonthlyDonutCard(); renderHomeDashboard(); }
+function selectDateByKey(key, isAuto) {
+  hapticTap('light');
+  const p = key.split('-').map(Number);
+  selectedDate = new Date(p[0], p[1] - 1, p[2]); viewYear = p[0]; viewMonth = p[1] - 1;
+  renderCalendarGrid(); updateDateDisplays(); saveState();
+  if (!isAuto) {
+    document.getElementById('dateModeToggle').querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+    document.getElementById('dateModeToggle').querySelector('[data-mode="manual"]').classList.add('on');
+  }
+}
+document.getElementById('calPrevBtn').addEventListener('click', () => { viewMonth--; if (viewMonth < 0) { viewMonth = 11; viewYear--; } renderCalendarGrid(); renderMonthlyDonutCard(); scheduleChartsRender(); });
+document.getElementById('calNextBtn').addEventListener('click', () => { viewMonth++; if (viewMonth > 11) { viewMonth = 0; viewYear++; } renderCalendarGrid(); renderMonthlyDonutCard(); scheduleChartsRender(); });
+document.getElementById('dateModeToggle').querySelectorAll('button').forEach((b) => {
+  b.addEventListener('click', () => {
+    document.getElementById('dateModeToggle').querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    if (b.dataset.mode === 'auto') { today = new Date(); today.setHours(0, 0, 0, 0); viewYear = today.getFullYear(); viewMonth = today.getMonth(); selectDateByKey(keyFromDate(today), true); }
+  });
+});
+document.getElementById('changeDateBtn').addEventListener('click', () => { setProgresSubView('calendar'); goToScreen('kalender'); });
+document.getElementById('changeDateBtn2').addEventListener('click', () => { setProgresSubView('calendar'); goToScreen('kalender'); });
+document.getElementById('changeDateBtn3').addEventListener('click', () => { setProgresSubView('calendar'); goToScreen('kalender'); });
+
+function renderMonthlyDonutCard() {
+  const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+  let wsCnt = 0, cCnt = 0, gCnt = 0, totMin = 0, totKcal = 0, activeDays = 0;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dk = dateKeyYMD(viewYear, viewMonth, d); let has = false;
+    const ws = workoutSessions[dk];
+    if (ws && ws.exercises && ws.exercises.some((e) => e.sets.length > 0)) {
+      const sets = ws.exercises.reduce((a, e) => a + e.sets.length, 0);
+      wsCnt++; totMin += sets * 3.5; totKcal += sets * 18; has = true;
+    }
+    const skip = cardioDayTotal(dk, 'skipping') || 0, run = cardioDayTotal(dk, 'lari') || 0, tread = cardioDayTotal(dk, 'treadmill') || 0;
+    if (skip > 0 || run > 0 || tread > 0) { cCnt++; totMin += tread + run * 6 + skip * 0.015; totKcal += Math.round(skip * 0.12 + run * 62 + tread * 9); has = true; }
+    if (has) activeDays++;
+  }
+  gpsSessions.forEach((g) => { const gd = new Date(g.startedAt); if (gd.getFullYear() === viewYear && gd.getMonth() === viewMonth) gCnt++; });
+  document.getElementById('msMonthDur').innerHTML = `${Math.floor(totMin / 60)}<span>h</span> ${pad2(Math.round(totMin % 60))}<span>m</span>`;
+  document.getElementById('msMonthKcal').innerHTML = `${Math.round(totKcal).toLocaleString('id-ID')}<span>KCAL</span>`;
+  document.getElementById('msMonthSessions').innerHTML = `${wsCnt + cCnt}<span>Kali</span>`;
+  document.getElementById('donutPctVal').textContent = Math.round((activeDays / daysInMonth) * 100) + '%';
+
+  const C = 2 * Math.PI * 46, sum = Math.max(1, wsCnt + cCnt + gCnt), span = C * Math.min(1, Math.max(0.08, activeDays / daysInMonth));
+  const s1 = (wsCnt / sum) * span, s2 = (cCnt / sum) * span, s3 = (gCnt / sum) * span;
+  const e1 = document.getElementById('donutSeg1'), e2 = document.getElementById('donutSeg2'), e3 = document.getElementById('donutSeg3');
+  if (e1 && e2 && e3) {
+    e1.setAttribute('stroke-dasharray', `${s1.toFixed(1)} ${(C - s1).toFixed(1)}`); e1.setAttribute('stroke-dashoffset', '0');
+    e2.setAttribute('stroke-dasharray', `${s2.toFixed(1)} ${(C - s2).toFixed(1)}`); e2.setAttribute('stroke-dashoffset', (-s1).toFixed(1));
+    e3.setAttribute('stroke-dasharray', `${s3.toFixed(1)} ${(C - s3).toFixed(1)}`); e3.setAttribute('stroke-dashoffset', (-(s1 + s2)).toFixed(1));
+  }
+}
+
+function renderHeatmapAndBento() {
+  const hm = document.getElementById('heatmapGrid'); if (!hm) return;
+  const start = new Date(today); start.setDate(start.getDate() - 14 * 7 + 1);
+  let colsHtml = ''; const cursor = new Date(start);
+  for (let w = 0; w < 14; w++) {
+    let cells = '';
+    for (let d = 0; d < 7; d++) {
+      const dk = keyFromDate(cursor); let score = 0;
+      const ws = workoutSessions[dk]; if (ws && ws.exercises && ws.exercises.some((e) => e.sets.length > 0)) score += 2;
+      const rec = dailyLogs[dk]; if (rec && rec.cardio && Object.values(rec.cardio).some((v) => Array.isArray(v) && v.length > 0)) score += 1;
+      if (rec && rec.sleep != null) score += 1;
+      cells += `<div class="hm-cell ${score >= 3 ? 'l3' : score === 2 ? 'l2' : score === 1 ? 'l1' : ''}" title="${dk}"></div>`;
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    colsHtml += `<div class="hm-col">${cells}</div>`;
+  }
+  hm.innerHTML = colsHtml;
+
+  const st = computeStreakStats();
+  document.getElementById('bentoStreak').textContent = st.curStreak;
+  document.getElementById('bentoBestStreak').textContent = `Terbaik: ${st.bestStreak} hari`;
+  const allKeys = new Set([...Object.keys(dailyLogs), ...Object.keys(workoutSessions)]);
+  let checkIns = 0; allKeys.forEach((k) => { if (dailyLogHasData(k)) checkIns++; });
+  document.getElementById('bentoTotalCheckins').textContent = checkIns;
+  const sm = {}; Object.keys(dailyLogs).forEach((k) => { sm[k] = dailyLogs[k].sleep; });
+  const avgS = avgOf(sm);
+  document.getElementById('bentoAvgSleep').textContent = avgS != null ? fmt(avgS) : '—';
+  const daysInM = new Date(viewYear, viewMonth + 1, 0).getDate(); let md = 0;
+  for (let d = 1; d <= daysInM; d++) if (dailyLogHasData(dateKeyYMD(viewYear, viewMonth, d))) md++;
+  const gp = Math.min(100, Math.round((md / 20) * 100));
+  document.getElementById('bentoGoalPct').textContent = gp + '%';
+  document.getElementById('bentoGoalBar').style.width = gp + '%';
+}
+
+/* ---- Smooth Diagonal-Hatch Spline & Hatch Bar Charts (Ref #1) ---- */
+let chartRaf = null;
+function scheduleChartsRender() {
+  if (chartRaf) cancelAnimationFrame(chartRaf);
+  chartRaf = requestAnimationFrame(() => { renderAllCharts(); });
+}
+
+function yearsListDynamic() { const b = today.getFullYear(); return [String(b - 3), String(b - 2), String(b - 1), String(b)]; }
+function collectSeries(dataMap, mode) {
+  const range = uiState.range;
+  if (range === 'harian') {
+    const dim = new Date(viewYear, viewMonth + 1, 0).getDate(), values = [], labels = [];
+    for (let d = 1; d <= dim; d++) { const v = dataMap[dateKeyYMD(viewYear, viewMonth, d)]; values.push(v == null ? null : v); labels.push(String(d)); }
+    return { values, labels };
+  }
+  if (range === 'bulanan') {
+    const sums = new Array(12).fill(0), counts = new Array(12).fill(0);
+    Object.keys(dataMap).forEach((k) => { const v = dataMap[k]; if (v == null) return; const p = k.split('-'); if (parseInt(p[0], 10) !== viewYear) return; const m = parseInt(p[1], 10) - 1; sums[m] += v; counts[m]++; });
+    return { values: sums.map((s, i) => (counts[i] ? (mode === 'sum' ? s : s / counts[i]) : null)), labels: MONTH_ID_SHORT };
+  }
+  const years = yearsListDynamic(), sums = {}, counts = {}; years.forEach((y) => { sums[y] = 0; counts[y] = 0; });
+  Object.keys(dataMap).forEach((k) => { const v = dataMap[k]; if (v == null) return; const y = k.split('-')[0]; if (sums[y] === undefined) return; sums[y] += v; counts[y]++; });
+  return { values: years.map((y) => (counts[y] ? (mode === 'sum' ? sums[y] : sums[y] / counts[y]) : null)), labels: years };
+}
+function pointLabelFor(idx) { return uiState.range === 'harian' ? (idx + 1) + ' ' + MONTH_ID_SHORT[viewMonth] + ' ' + viewYear : uiState.range === 'bulanan' ? MONTH_ID_SHORT[idx] + ' ' + viewYear : yearsListDynamic()[idx]; }
+function rangeSubtitle() { return uiState.range === 'harian' ? 'Harian · ' + MONTH_ID_FULL[viewMonth] + ' ' + viewYear : uiState.range === 'bulanan' ? 'Bulanan · ' + viewYear : 'Tren tahunan'; }
+function formatXAxisLabelsHtml(labels, range) {
+  if (!labels || !labels.length) return '';
+  if (range === 'harian') {
+    const len = labels.length;
+    return [1, 5, 10, 15, 20, 25, len].filter((v, i, a) => v <= len && a.indexOf(v) === i).map((m) => `<span>${m}</span>`).join('');
+  }
+  return labels.map((l) => `<span>${l}</span>`).join('');
+}
+function renderAxisGrid(wrapId, dmin, dmax, unit) {
+  const wrap = document.getElementById(wrapId); if (!wrap) return;
+  let th = '', lh = '';
+  for (let i = 0; i < 4; i++) {
+    const frac = i / 3, val = dmin + frac * (dmax - dmin), topPct = (1 - frac) * 100;
+    th += `<span class="axis-tick" style="top:${topPct}%;">${fmt(val)}${unit || ''}</span>`;
+    lh += `<div class="grid-line" style="top:${topPct}%;"></div>`;
+  }
+  let te = wrap.querySelector('.axis-ticks'); if (!te) { te = document.createElement('div'); te.className = 'axis-ticks'; wrap.insertBefore(te, wrap.firstChild); } te.innerHTML = th;
+  let le = wrap.querySelector('.grid-lines'); if (!le) { le = document.createElement('div'); le.className = 'grid-lines'; wrap.insertBefore(le, wrap.firstChild); } le.innerHTML = lh;
+}
+function clearAxisGrid(wrapId) { const w = document.getElementById(wrapId); if (!w) return; const t = w.querySelector('.axis-ticks'); if (t) t.innerHTML = ''; const l = w.querySelector('.grid-lines'); if (l) l.innerHTML = ''; }
+function buildSmoothSplinePath(seg) {
+  if (seg.length === 1) return '';
+  let d = `M ${seg[0].x.toFixed(1)},${seg[0].y.toFixed(1)}`;
+  for (let i = 0; i < seg.length - 1; i++) {
+    const p0 = seg[i], p1 = seg[i + 1], cx = (p0.x + p1.x) / 2;
+    d += ` C ${cx.toFixed(1)},${p0.y.toFixed(1)} ${cx.toFixed(1)},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function renderLineChart(opts) {
+  const svg = document.getElementById(opts.svgId), wrap = document.getElementById(opts.wrapId);
+  const oldEmpty = wrap.querySelector('.chart-empty'); if (oldEmpty) oldEmpty.remove();
+  svg.style.display = 'block';
+  const real = opts.values.map((v, i) => ({ v, i })).filter((p) => p.v != null);
+  const xLabels = document.getElementById(opts.xLabelsId), tapEl = opts.tapValueId ? document.getElementById(opts.tapValueId) : null;
+  if (!real.length) {
+    svg.innerHTML = ''; svg.style.display = 'none';
+    const empty = document.createElement('div'); empty.className = 'chart-empty'; empty.textContent = opts.emptyText || 'Belum ada data';
+    wrap.appendChild(empty); clearAxisGrid(opts.wrapId); xLabels.innerHTML = formatXAxisLabelsHtml(opts.labels, uiState.range);
+    if (tapEl) tapEl.textContent = ''; return;
+  }
+  let min = opts.fixedDomain ? opts.fixedDomain.min : Math.min(...real.map((p) => p.v));
+  let max = opts.fixedDomain ? opts.fixedDomain.max : Math.max(...real.map((p) => p.v));
+  if (min === max) { min -= 1; max += 1; }
+  const padV = (max - min) * 0.14, dmin = opts.fixedDomain ? min : min - padV, dmax = opts.fixedDomain ? max : max + padV;
+  const w = 300, h = 100, pad = 8, n = opts.values.length, stepX = n > 1 ? (w - 2 * pad) / (n - 1) : 0;
+  const pts = opts.values.map((v, i) => (v == null ? null : { x: pad + i * stepX, y: h - pad - ((v - dmin) / (dmax - dmin)) * (h - 2 * pad), v, i }));
+  const segments = []; let cur = [];
+  pts.forEach((p) => { if (p) cur.push(p); else { if (cur.length) segments.push(cur); cur = []; } }); if (cur.length) segments.push(cur);
+
+  const col = opts.color || '#FF5516';
+  const patId = opts.svgId + '_hatch';
+  // Editorial Diagonal Hatch Area Fill (Ref #1)
+  let svgHtml = `<defs>
+    <pattern id="${patId}" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="${col}" stroke-opacity="0.34" stroke-width="2"/>
+    </pattern>
+  </defs>`;
+  segments.forEach((seg) => {
+    const pathD = buildSmoothSplinePath(seg);
+    if (pathD) {
+      const areaD = `${pathD} L ${seg[seg.length - 1].x.toFixed(1)},${(h - pad).toFixed(1)} L ${seg[0].x.toFixed(1)},${(h - pad).toFixed(1)} Z`;
+      svgHtml += `<path d="${areaD}" fill="url(#${patId})"/>`;
+      svgHtml += `<path d="${pathD}" fill="none" stroke="${col}" stroke-width="2.6" stroke-linecap="round"/>`;
+    }
+  });
+  svgHtml += pts.filter(Boolean).map((p) =>
+    `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.4" fill="#09090B" stroke="${col}" stroke-width="2"/>` +
+    `<circle class="tap-hit" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="10" fill="transparent" data-v="${p.v}" data-i="${p.i}"/>`
+  ).join('');
+  svgHtml += `<circle id="${opts.svgId}_hl" r="6" fill="none" stroke="#ECEAE4" stroke-width="2" style="display:none; pointer-events:none;"/>`;
+  if (opts.targetY != null) {
+    const ty = h - pad - ((opts.targetY - dmin) / (dmax - dmin)) * (h - 2 * pad);
+    svgHtml += `<line x1="${pad}" y1="${ty.toFixed(1)}" x2="${w - pad}" y2="${ty.toFixed(1)}" stroke="#9898A3" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+  }
+  svg.innerHTML = svgHtml; renderAxisGrid(opts.wrapId, dmin, dmax, opts.unit); xLabels.innerHTML = formatXAxisLabelsHtml(opts.labels, uiState.range);
+
+  if (tapEl) {
+    tapEl.textContent = 'Ketuk titik untuk detail';
+    const hl = document.getElementById(opts.svgId + '_hl');
+    svg.querySelectorAll('.tap-hit').forEach((hit) => {
+      hit.addEventListener('click', () => {
+        const idx = parseInt(hit.dataset.i, 10), label = opts.pointLabel ? opts.pointLabel(idx) : opts.labels[idx], extra = opts.extraForPoint ? opts.extraForPoint(idx) : '';
+        tapEl.innerHTML = `${label ? label + ': ' : ''}<b>${fmt(parseFloat(hit.dataset.v))} ${opts.unit || ''}</b>${extra ? ` <span style="color:var(--text-2);">(${extra})</span>` : ''}`;
+        if (hl) { hl.setAttribute('cx', hit.getAttribute('cx')); hl.setAttribute('cy', hit.getAttribute('cy')); hl.style.display = 'block'; }
+      });
+    });
+  }
+}
+
+let chartType = uiState.chartType || 'lari';
+document.getElementById('chartTypeSwitch').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.type === chartType));
+function renderCardioChart() {
+  const type = chartType, unit = type === 'lari' ? 'km' : type === 'treadmill' ? 'menit' : 'reps';
+  const dataMap = {}; Object.keys(dailyLogs).forEach((k) => { dataMap[k] = cardioDayTotal(k, type); });
+  const series = collectSeries(dataMap, 'sum'), bars = document.getElementById('cardioBarChart'), real = series.values.filter((v) => v != null), tapEl = document.getElementById('cardioTapValue');
+  if (!real.length) {
+    bars.style.display = 'none';
+    let empty = document.getElementById('cardioBarWrap').querySelector('.chart-empty');
+    if (!empty) { empty = document.createElement('div'); empty.className = 'chart-empty'; document.getElementById('cardioBarWrap').appendChild(empty); }
+    empty.textContent = 'Belum ada data ' + type; clearAxisGrid('cardioBarWrap'); tapEl.textContent = '';
+  } else {
+    bars.style.display = 'flex';
+    const empty = document.getElementById('cardioBarWrap').querySelector('.chart-empty'); if (empty) empty.remove();
+    const max = Math.max(...real); renderAxisGrid('cardioBarWrap', 0, max, ' ' + unit);
+    // Diagonal-Hatch Ghost Backdrop + Rounded Orange Capsule Bars (Ref #1)
+    bars.innerHTML = series.values.map((v, i) => {
+      const h = v == null ? 0 : Math.max((v / max) * 100, 6);
+      return `<div class="bar-col" data-v="${v == null ? 0 : v}" data-i="${i}"><div class="bar${v === max && v != null ? ' peak' : ''}" style="height:${h}%"></div></div>`;
+    }).join('');
+    tapEl.textContent = 'Ketuk bar untuk detail';
+    bars.querySelectorAll('.bar-col').forEach((col) => {
+      col.addEventListener('click', () => {
+        bars.querySelectorAll('.bar-col.tapped').forEach((b) => b.classList.remove('tapped'));
+        col.classList.add('tapped');
+        tapEl.innerHTML = `${pointLabelFor(parseInt(col.dataset.i, 10))}: <b>${fmt(parseFloat(col.dataset.v))} ${unit}</b>`;
+      });
+    });
+  }
+  document.getElementById('cardioXLabels').innerHTML = formatXAxisLabelsHtml(series.labels, uiState.range);
+  document.getElementById('cardioChartSub').textContent = `${unit} · ${type} · ${rangeSubtitle()}`;
+}
+makeExclusive(document.getElementById('chartTypeSwitch'), (type) => { chartType = type; uiState.chartType = type; saveState(); renderCardioChart(); });
+
+function exerciseNamesList() { const n = new Set(Object.keys(exerciseHistory)); exercises.forEach((e) => { if (e.name) n.add(e.name); }); return Array.from(n); }
+function deleteExerciseCompletely(name) {
+  if (!name || !confirm(`Hapus exercise "${name}" dan seluruh riwayatnya secara permanen?`)) return;
+  delete exerciseHistory[name]; delete exerciseTargets[name];
+  exercises = exercises.filter((e) => e.name !== name);
+  if (workoutSessions[currentSessionKey]) workoutSessions[currentSessionKey].exercises = exercises;
+  Object.keys(workoutSessions).forEach((k) => { if (workoutSessions[k] && Array.isArray(workoutSessions[k].exercises)) workoutSessions[k].exercises = workoutSessions[k].exercises.filter((e) => e.name !== name); });
+  if (uiState.selectedExercise === name) uiState.selectedExercise = null;
+  saveState(); renderExercises(); renderSummary(); renderHomeDashboard(); renderExerciseChart(); showToast(`Exercise "${name}" dihapus`);
+}
+function renderExerciseSelectChips() {
+  const names = exerciseNamesList();
+  if (!uiState.selectedExercise || !names.includes(uiState.selectedExercise)) uiState.selectedExercise = names[0] || null;
+  document.getElementById('exerciseSelectChips').innerHTML = !names.length
+    ? '<span style="font-size:12px; color:var(--text-3);">Belum ada exercise.</span>'
+    : names.map((n) => `<div class="chip-with-del${n === uiState.selectedExercise ? ' active' : ''}"><span class="chip-title" data-ex="${esc(n)}">${esc(n)}</span><button class="chip-del-btn" data-del-ex="${esc(n)}">×</button></div>`).join('');
+}
+function renderExerciseChart() {
+  renderExerciseSelectChips();
+  const wInput = document.getElementById('exerciseTargetWeight'), rInput = document.getElementById('exerciseTargetReps'), badge = document.getElementById('exerciseAchieveBadge'), name = uiState.selectedExercise;
+  if (!name) {
+    document.getElementById('latihanChartSub').textContent = 'belum ada exercise'; wInput.value = ''; rInput.value = ''; wInput.disabled = true; rInput.disabled = true; badge.style.display = 'none'; renderExerciseRincian(null);
+    renderLineChart({ svgId: 'latihanChartSvg', wrapId: 'latihanChartWrap', xLabelsId: 'latihanXLabels', tapValueId: 'latihanTapValue', values: [], labels: collectSeries({}, 'avg').labels, color: '#FF5516', unit: 'kg' });
+    return;
+  }
+  wInput.disabled = false; rInput.disabled = false; const t = exerciseTargets[name] || { weight: 0, reps: 0 }; wInput.value = t.weight || ''; rInput.value = t.reps || '';
+  const rawMap = exerciseHistory[name] || {}, dataMap = {}; Object.keys(rawMap).forEach((k) => { dataMap[k] = dayMaxValue(rawMap[k]); });
+  const series = collectSeries(dataMap, 'avg');
+  document.getElementById('latihanChartSub').textContent = `${name} · max (kg) · ${rangeSubtitle()}`;
+  renderLineChart({
+    svgId: 'latihanChartSvg', wrapId: 'latihanChartWrap', xLabelsId: 'latihanXLabels', tapValueId: 'latihanTapValue',
+    values: series.values, labels: series.labels, color: '#FF5516', unit: 'kg', pointLabel: pointLabelFor, targetY: t.weight || null,
+    extraForPoint: (idx) => { if (uiState.range !== 'harian') return ''; const top = topSetOf(rawMap[dateKeyYMD(viewYear, viewMonth, idx + 1)]); return top.reps ? top.reps + ' reps' : ''; },
+    emptyText: 'Belum ada data beban untuk ' + name
+  });
+  renderExerciseRincian(name);
+  badge.style.display = checkExerciseTargetAchieved(name) ? 'block' : 'none';
+}
+function renderExerciseRincian(name) {
+  const wrap = document.getElementById('exerciseRincianChips');
+  document.getElementById('exerciseRincianDateTag').textContent = formatDateShort(selectedDate);
+  if (!name) { wrap.innerHTML = ''; return; }
+  const entry = exerciseHistory[name] && exerciseHistory[name][keyFromDate(selectedDate)];
+  const arr = Array.isArray(entry) ? entry.map(normalizeSetEntry) : (entry != null ? [normalizeSetEntry(entry)] : []);
+  wrap.innerHTML = arr.length ? arr.map((v, i) => `<div class="set-chip"><span class="sn">S${i + 1}</span>${fmt(v.beban)}kg${v.reps ? ' × ' + v.reps : ''}</div>`).join('') : '<span style="font-size:12px; color:var(--text-3);">Belum ada set tanggal ini.</span>';
+}
+function checkExerciseTargetAchieved(name) {
+  const t = exerciseTargets[name]; if (!t || !t.weight) return false;
+  const ex = exercises.find((e) => e.name === name); if (!ex) return false;
+  return ex.sets.some((s) => (s.type === 'dropset' || s.type === 'pyramid') ? (s.subs || []).some((sub) => (sub.beban || 0) >= t.weight && (sub.reps || 0) >= (t.reps || 0)) : ((s.beban || 0) >= t.weight && (s.reps || 0) >= (t.reps || 0)));
+}
+document.getElementById('exerciseSelectChips').addEventListener('click', (e) => {
+  const del = e.target.closest('[data-del-ex]'); if (del) { e.stopPropagation(); deleteExerciseCompletely(del.dataset.delEx); return; }
+  const chip = e.target.closest('[data-ex]'); if (!chip) return;
+  uiState.selectedExercise = chip.dataset.ex; renderExerciseChart(); saveState();
+});
+document.getElementById('exerciseTargetWeight').addEventListener('input', function () { if (!uiState.selectedExercise) return; if (!exerciseTargets[uiState.selectedExercise]) exerciseTargets[uiState.selectedExercise] = { weight: 0, reps: 0 }; exerciseTargets[uiState.selectedExercise].weight = parseFloat(this.value) || 0; renderExerciseChart(); saveState(); });
+document.getElementById('exerciseTargetReps').addEventListener('input', function () { if (!uiState.selectedExercise) return; if (!exerciseTargets[uiState.selectedExercise]) exerciseTargets[uiState.selectedExercise] = { weight: 0, reps: 0 }; exerciseTargets[uiState.selectedExercise].reps = parseFloat(this.value) || 0; renderExerciseChart(); saveState(); });
+document.getElementById('exerciseHistoryDeleteBtn').addEventListener('click', () => { if (uiState.selectedExercise) deleteExerciseCompletely(uiState.selectedExercise); });
+
+const bodyMetricConfig = {
+  sleep: { title: 'Tidur', color: '#FF5516', unit: 'j', fixedDomain: { min: 0, max: 10 }, forwardFill: false, subSuffix: 'jam / malam' },
+  weight: { title: 'Berat Badan', color: '#ECEAE4', unit: 'kg', fixedDomain: null, forwardFill: true, subSuffix: 'kg' },
+  height: { title: 'Tinggi Badan', color: '#FF7944', unit: 'cm', fixedDomain: null, forwardFill: true, subSuffix: 'cm' }
+};
+let bodyMetric = uiState.bodyMetric || 'sleep';
+function getLastKnownField(field, dt) {
+  const key = keyFromDate(dt), keys = Object.keys(dailyLogs).filter((k) => dailyLogs[k][field] != null && k <= key).sort();
+  return keys.length ? dailyLogs[keys[keys.length - 1]][field] : null;
+}
+function buildForwardFilledFieldMap(field) {
+  const rawKeys = Object.keys(dailyLogs).filter((k) => dailyLogs[k][field] != null).sort(); if (!rawKeys.length) return {};
+  const p = rawKeys[0].split('-').map(Number), cursor = new Date(p[0], p[1] - 1, p[2]), end = new Date(Math.max(today.getTime(), cursor.getTime()));
+  const filled = {}; let lastVal = null, guard = 0;
+  while (cursor <= end && guard < 3660) { const k = keyFromDate(cursor); if (dailyLogs[k] && dailyLogs[k][field] != null) lastVal = dailyLogs[k][field]; filled[k] = lastVal; cursor.setDate(cursor.getDate() + 1); guard++; }
+  return filled;
+}
+function renderBodyChart() {
+  const cfg = bodyMetricConfig[bodyMetric];
+  const dataMap = cfg.forwardFill ? buildForwardFilledFieldMap(bodyMetric) : (() => { const m = {}; Object.keys(dailyLogs).forEach((k) => { m[k] = dailyLogs[k][bodyMetric]; }); return m; })();
+  const series = collectSeries(dataMap, 'avg');
+  document.getElementById('bodyChartTitle').textContent = cfg.title;
+  document.getElementById('bodyChartSub').textContent = `${cfg.subSuffix} · ${rangeSubtitle()}`;
+  renderLineChart({ svgId: 'bodyChartSvg', wrapId: 'bodyChartWrap', xLabelsId: 'bodyXLabels', tapValueId: 'bodyTapValue', values: series.values, labels: series.labels, color: cfg.color, unit: cfg.unit, pointLabel: pointLabelFor, fixedDomain: cfg.fixedDomain });
+}
+makeExclusive(document.getElementById('bodyMetricSwitch'), (m) => { bodyMetric = m; uiState.bodyMetric = m; renderBodyChart(); saveState(); });
+
+function updateTrackerDateLabel() {
+  const lbl = document.getElementById('trackerDateLabel'); if (!lbl) return;
+  lbl.textContent = uiState.range === 'harian' ? MONTH_ID_FULL[viewMonth] + ' ' + viewYear : uiState.range === 'bulanan' ? 'Tahun ' + viewYear : 'Semua Tahun';
+}
+function renderAllCharts() { renderCardioChart(); renderExerciseChart(); renderBodyChart(); updateTrackerDateLabel(); }
+document.getElementById('trackerPrevBtn').addEventListener('click', () => { if (uiState.range === 'harian') { viewMonth--; if (viewMonth < 0) { viewMonth = 11; viewYear--; } } else viewYear--; renderCalendarGrid(); renderMonthlyDonutCard(); renderAllCharts(); });
+document.getElementById('trackerNextBtn').addEventListener('click', () => { if (uiState.range === 'harian') { viewMonth++; if (viewMonth > 11) { viewMonth = 0; viewYear++; } } else viewYear++; renderCalendarGrid(); renderMonthlyDonutCard(); renderAllCharts(); });
+document.getElementById('trackerResetBtn').addEventListener('click', () => { viewMonth = today.getMonth(); viewYear = today.getFullYear(); renderCalendarGrid(); renderMonthlyDonutCard(); renderAllCharts(); });
+document.getElementById('rangeToggle').querySelectorAll('button').forEach((b) => {
+  b.addEventListener('click', () => { document.getElementById('rangeToggle').querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); uiState.range = b.dataset.range; saveState(); renderAllCharts(); });
+});
+
+const qaSleep = document.getElementById('qaSleep'), qaHeight = document.getElementById('qaHeight'), qaWeight = document.getElementById('qaWeight');
+function refreshBioInputs() {
+  const rec = dailyLogs[keyFromDate(selectedDate)];
+  qaSleep.value = (rec && rec.sleep != null) ? rec.sleep : '';
+  const lh = getLastKnownField('height', selectedDate); qaHeight.value = lh != null ? lh : '';
+  const lw = getLastKnownField('weight', selectedDate); qaWeight.value = lw != null ? lw : '';
+}
+let bioTimer;
+function flashBioSaved() { const h = document.getElementById('bioSaveHint'); h.classList.add('show'); clearTimeout(bioTimer); bioTimer = setTimeout(() => h.classList.remove('show'), 1200); }
+qaSleep.addEventListener('input', () => { const v = parseFloat(qaSleep.value); ensureDay(keyFromDate(selectedDate)).sleep = isNaN(v) ? null : v; saveState(); flashBioSaved(); scheduleChartsRender(); refreshCalendarDots(); });
+qaHeight.addEventListener('input', () => { const v = parseFloat(qaHeight.value); ensureDay(keyFromDate(selectedDate)).height = isNaN(v) ? null : v; saveState(); flashBioSaved(); scheduleChartsRender(); refreshCalendarDots(); });
+qaWeight.addEventListener('input', () => { const v = parseFloat(qaWeight.value); ensureDay(keyFromDate(selectedDate)).weight = isNaN(v) ? null : v; saveState(); flashBioSaved(); scheduleChartsRender(); refreshCalendarDots(); });
+document.getElementById('sleepClearBtn').addEventListener('click', () => { ensureDay(keyFromDate(selectedDate)).sleep = null; qaSleep.value = ''; saveState(); scheduleChartsRender(); refreshCalendarDots(); });
+document.getElementById('heightClearBtn').addEventListener('click', () => { ensureDay(keyFromDate(selectedDate)).height = null; qaHeight.value = ''; saveState(); scheduleChartsRender(); refreshCalendarDots(); });
+document.getElementById('weightClearBtn').addEventListener('click', () => { ensureDay(keyFromDate(selectedDate)).weight = null; qaWeight.value = ''; saveState(); scheduleChartsRender(); refreshCalendarDots(); });
+
+/* =========================================================
+   JADWAL
+   ========================================================= */
+function currentDowName() { return DOW_ID[today.getDay()]; }
+function categorizePlan(text) {
+  const t = (text || '').toLowerCase().trim();
+  if (!t || /rest|libur|off/.test(t)) return { key: 'muted', icon: '<i class="ph-fill ph-moon"></i>' };
+  if (/cardio|lari|skip|treadmill|jog|run/.test(t)) return { key: 'bone', icon: '<i class="ph-fill ph-sneaker-move"></i>' };
+  return { key: 'orange', icon: '<i class="ph-fill ph-barbell"></i>' };
+}
+function renderWeekPlan() {
+  const list = document.getElementById('weekPlanList');
+  list.innerHTML = weekPlan.map((w, i) => {
+    const cat = categorizePlan(w.plan), isT = w.day === currentDowName();
+    return `<div class="week-plan-row${isT ? ' today' : ''}">
+      <div class="wp-icon ${cat.key}">${cat.icon}</div>
+      <div class="wp-info"><div class="wp-day-line"><span class="wp-day">${w.day}</span>${isT ? '<span class="wp-today-badge">HARI INI</span>' : ''}</div>
+      ${w.editing ? `<input class="wp-plan-input" data-idx="${i}" value="${esc(w.plan)}">` : `<div class="wp-plan-display">${esc(w.plan) || 'Belum diisi'}</div>`}</div>
+      <button class="wp-edit-btn" data-action="edit" data-idx="${i}">${w.editing ? '<i class="ph-bold ph-check"></i>' : '<i class="ph-bold ph-pencil-simple"></i>'}</button>
+    </div>`;
+  }).join('');
+  const active = list.querySelector('.wp-plan-input'); if (active) { active.focus(); }
+}
+document.getElementById('weekPlanList').addEventListener('click', (e) => { const b = e.target.closest('[data-action="edit"]'); if (!b) return; const i = parseInt(b.dataset.idx, 10); weekPlan[i].editing = !weekPlan[i].editing; renderWeekPlan(); });
+document.getElementById('weekPlanList').addEventListener('keydown', (e) => { if (e.target.matches('.wp-plan-input') && e.key === 'Enter') e.target.blur(); });
+document.getElementById('weekPlanList').addEventListener('focusout', (e) => { if (e.target.matches('.wp-plan-input')) { weekPlan[parseInt(e.target.dataset.idx, 10)].plan = e.target.value; weekPlan[parseInt(e.target.dataset.idx, 10)].editing = false; renderWeekPlan(); renderHomeDashboard(); saveState(); } });
+
+function toMin(t) { const [h, m] = t.split(':').map(Number); return h * 60 + m; }
+function toTime(mins) { mins = ((mins % 1440) + 1440) % 1440; return pad2(Math.floor(mins / 60)) + ':' + pad2(mins % 60); }
+function renderSchedule() {
+  schedule.sort((a, b) => toMin(a.start) - toMin(b.start));
+  document.getElementById('schedList').innerHTML = schedule.map((s, i) =>
+    `<div class="sched-item" data-idx="${i}"><button class="sched-check${s.done ? ' done' : ''}" data-action="toggle">${s.done ? '✓' : ''}</button>
+      <div class="sched-body"><div class="sched-time">${s.start} – ${s.end}</div><div class="sched-title${s.done ? ' done' : ''}">${esc(s.title)}</div></div>
+      <span class="sched-cat ${s.cat}">${s.cat}</span><button class="sched-rm" data-action="remove">×</button></div>`
+  ).join('');
+  syncScheduledAlarms(schedule, cardioSettings.reminder);
+}
+document.getElementById('schedList').addEventListener('click', (e) => {
+  const it = e.target.closest('.sched-item'); if (!it) return; const i = parseInt(it.dataset.idx, 10);
+  if (e.target.closest('[data-action="toggle"]')) { hapticTap('light'); schedule[i].done = !schedule[i].done; renderSchedule(); renderHomeDashboard(); saveState(); }
+  if (e.target.closest('[data-action="remove"]')) { schedule.splice(i, 1); renderSchedule(); renderHomeDashboard(); saveState(); }
+});
+let schCat = 'Latihan';
+makeExclusive(document.getElementById('schCatRow'), (c) => { schCat = c; });
+document.getElementById('schAddBtn').addEventListener('click', () => {
+  hapticTap('medium');
+  schedule.push({ start: document.getElementById('schStart').value || '08:00', end: document.getElementById('schEnd').value || '09:00', title: document.getElementById('schTitle').value.trim() || 'Kegiatan baru', cat: schCat, done: false });
+  document.getElementById('schTitle').value = ''; renderSchedule(); renderHomeDashboard(); saveState();
+});
+function computeFreeSlots() {
+  const sorted = [...schedule].sort((a, b) => toMin(a.start) - toMin(b.start)); let cursor = toMin('05:00'); const free = [];
+  sorted.forEach((s) => { const st = toMin(s.start), en = toMin(s.end); if (st - cursor >= 60) free.push({ start: toTime(cursor), end: toTime(st) }); cursor = Math.max(cursor, en); });
+  if (toMin('23:30') - cursor >= 60) free.push({ start: toTime(cursor), end: '23:30' });
+  return free;
+}
+function generateWorkoutRecommendation() {
+  const free = computeFreeSlots();
+  if (!free.length) return { text: 'Jadwal padat hari ini, selipkan sesi 20–30 menit di celah longgar.', slot: null };
+  const best = free.map((f) => { const s = toMin(f.start); return { slot: f, score: (s >= 16 * 60 && s <= 19 * 60 ? 50 : s >= 6 * 60 && s < 9 * 60 ? 35 : 15) + Math.min(120, toMin(f.end) - s) }; }).sort((a, b) => b.score - a.score)[0];
+  return { text: `Waktu paling pas buat latihan hari ini jam **${best.slot.start}–${best.slot.end}**.`, slot: best.slot };
+}
+document.getElementById('askAiScheduleBtn').addEventListener('click', () => {
+  const rec = generateWorkoutRecommendation(), free = computeFreeSlots();
+  document.getElementById('freeSlotResult').innerHTML = free.length ? free.map((f) => `<span class="freeslot-chip">${f.start}–${f.end}</span>`).join(' ') : '<span class="freeslot-chip">Penuh</span>';
+  goToScreen('chat'); pushChatBubble('user', 'Jam berapa waktu terbaik buat latihan hari ini?');
+  setTimeout(() => {
+    let rep = rec.text;
+    if (rec.slot) { schedule.push({ start: rec.slot.start, end: rec.slot.end, title: 'Latihan (Coach)', cat: 'Latihan', done: false }); renderSchedule(); saveState(); rep += ' Sudah ditambahkan ke Jadwal.'; }
+    pushChatBubble('ai', rep);
+  }, 400);
+});
+
+let notifiedMap = {};
+setInterval(() => {
+  if (!cardioSettings.reminder) return;
+  const now = new Date(), dk = keyFromDate(now), curHM = pad2(now.getHours()) + ':' + pad2(now.getMinutes());
+  schedule.forEach((s, idx) => {
+    const k = dk + '_' + idx + '_' + s.start;
+    if (!s.done && !notifiedMap[k] && s.start === curHM) {
+      notifiedMap[k] = true;
+      sendNativeNotification('Velox: ' + s.title, `Jadwal ${s.title} (${s.start}–${s.end}) dimulai.`);
+      showToast('Pengingat: ' + s.title);
+    }
+  });
+}, 20000);
+
+function fullStateObject() {
+  return {
+    workoutSessions, exSeq, weekPlan: weekPlan.map((w) => ({ day: w.day, plan: w.plan })),
+    schedule, selectedDateKey: keyFromDate(selectedDate), dailyLogs, exerciseHistory, exerciseTargets,
+    cardioTargets, cardioSettings, chatHistory, uiState, aiSettings, gpsSessions, stravaSettings
+  };
+}
+document.getElementById('exportDataBtn').addEventListener('click', async () => {
+  const obj = { ...fullStateObject(), aiSettings: { ...aiSettings, apiKey: '' }, stravaSettings: { ...stravaSettings, clientSecret: '', accessToken: '', refreshToken: '' } };
+  await exportTextFileNative('velox-backup-' + keyFromDate(today) + '.json', JSON.stringify(obj, null, 2));
+  showToast('✓ File backup siap');
+});
+document.getElementById('importDataBtn').addEventListener('click', () => document.getElementById('importFileInput').click());
+document.getElementById('importFileInput').addEventListener('change', (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try { const d = JSON.parse(r.result); if (!d || typeof d !== 'object') throw 1; if (!confirm('Timpa data sekarang dengan file backup?')) return; localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); location.reload(); }
+    catch (_) { alert('File JSON tidak valid.'); e.target.value = ''; }
+  };
+  r.readAsText(f);
+});
+document.getElementById('resetTrackerBtn').addEventListener('click', () => {
+  if (confirm('Hapus SEMUA data tracker?')) { dailyLogs = {}; exerciseHistory = {}; gpsSessions = []; saveState(); renderGpsSessions(); refreshCardioDisplay(); refreshBioInputs(); refreshCalendarDots(); scheduleChartsRender(); }
+});
+
+/* =========================================================
+   COACH AI CHAT + VISION + PARSER
+   ========================================================= */
+const chatArea = document.getElementById('chatArea'), chatInput = document.getElementById('chatInput');
+function chatDateLabel(d) { const dd = new Date(d); if (isSameDate(dd, today)) return 'Hari ini'; const y = new Date(today); y.setDate(y.getDate() - 1); return isSameDate(dd, y) ? 'Kemarin' : DOW_ID[dd.getDay()] + ', ' + formatDateFull(dd); }
+function chatTimeLabel(ts) { const d = new Date(ts); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+function showTypingIndicator() { hideTypingIndicator(); const ind = document.createElement('div'); ind.id = 'typingIndicator'; ind.className = 'bubble-row ai'; ind.innerHTML = '<div class="typing-bubble"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div>'; chatArea.appendChild(ind); chatArea.scrollTop = chatArea.scrollHeight; }
+function hideTypingIndicator() { const i = document.getElementById('typingIndicator'); if (i) i.remove(); }
+
+function renderChatHistory() {
+  if (!chatHistory.length) { chatArea.innerHTML = '<div style="text-align:center; padding:42px 16px; color:var(--text-3);"><div class="dot-font" style="font-size:12px; color:var(--orange); margin-bottom:6px;">VELOX COACH READY</div><div style="font-size:12px;">Pilih saran di bawah atau ketik langsung.</div></div>'; return; }
+  let html = '', lastDateKey = null;
+  chatHistory.forEach((m, idx) => {
+    const ts = m.time || Date.now(), dKey = keyFromDate(new Date(ts));
+    if (dKey !== lastDateKey) { html += `<div class="chat-date-sep">${chatDateLabel(ts)}</div>`; lastDateKey = dKey; }
+    if (m.role === 'ai') {
+      html += `<div class="bubble-row ai" data-idx="${idx}"><div class="bubble ai"><div class="bubble-ai-head"><div class="bubble-ai-badge"><i class="ph-fill ph-sparkle"></i> VELOX COACH</div>
+        <div class="bubble-actions"><button class="msg-action-btn" data-action="copy" data-idx="${idx}"><i class="ph-bold ph-copy"></i></button><button class="msg-action-btn" data-action="delete" data-idx="${idx}"><i class="ph-bold ph-trash"></i></button></div></div>
+        <div class="bubble-text">${m.text}</div></div><div class="bubble-time">${chatTimeLabel(ts)}</div></div>`;
+    } else {
+      html += `<div class="bubble-row user" data-idx="${idx}"><div class="bubble user">${m.photo ? `<div class="bubble-photo-wrap"><img src="${m.photo}" class="bubble-photo" alt="Foto"></div>` : ''}${m.text ? `<div class="bubble-text">${esc(m.text)}</div>` : ''}
+        <div style="display:flex; justify-content:flex-end; margin-top:4px;"><div class="bubble-actions">${m.text ? `<button class="msg-action-btn" data-action="edit" data-idx="${idx}"><i class="ph-bold ph-pencil-simple"></i></button>` : ''}<button class="msg-action-btn" data-action="delete" data-idx="${idx}"><i class="ph-bold ph-trash"></i></button></div></div></div>
+        <div class="bubble-time">${chatTimeLabel(ts)}</div></div>`;
+    }
+  });
+  chatArea.innerHTML = html; chatArea.scrollTop = chatArea.scrollHeight;
+}
+function pushChatBubble(role, text, photo) { chatHistory.push({ role, text, photo: photo || null, time: Date.now() }); saveState(); renderChatHistory(); }
+
+chatArea.addEventListener('click', (e) => {
+  const btn = e.target.closest('.msg-action-btn'); if (!btn) return;
+  const idx = parseInt(btn.dataset.idx, 10); if (isNaN(idx) || !chatHistory[idx]) return;
+  if (btn.dataset.action === 'delete') { chatHistory.splice(idx, 1); saveState(); renderChatHistory(); }
+  else if (btn.dataset.action === 'copy') { const t = document.createElement('div'); t.innerHTML = chatHistory[idx].text; navigator.clipboard && navigator.clipboard.writeText(t.textContent || ''); showToast('✓ Disalin'); }
+  else if (btn.dataset.action === 'edit') {
+    const m = chatHistory[idx], box = chatArea.querySelector(`.bubble-row[data-idx="${idx}"] .bubble.user`); if (!box) return;
+    box.innerHTML = `<div class="bubble-edit-box"><textarea class="bubble-edit-input" rows="2">${esc(m.text)}</textarea><div class="bubble-edit-btns"><button class="btn-edit-cancel">Batal</button><button class="btn-edit-save">Kirim Ulang</button></div></div>`;
+    const ta = box.querySelector('textarea'); ta.focus();
+    box.querySelector('.btn-edit-cancel').addEventListener('click', renderChatHistory);
+    box.querySelector('.btn-edit-save').addEventListener('click', async () => {
+      const nt = ta.value.trim(); if (!nt) return;
+      chatHistory[idx].text = nt; chatHistory[idx].time = Date.now();
+      if (chatHistory[idx + 1] && chatHistory[idx + 1].role === 'ai') chatHistory.splice(idx + 1, 1);
+      saveState(); renderChatHistory(); await processAiTurn(nt, null);
+    });
+  }
+});
+document.getElementById('clearChatBtn').addEventListener('click', () => { if (confirm('Hapus riwayat chat?')) { chatHistory = [{ role: 'ai', text: 'Riwayat chat dibersihkan.', time: Date.now() }]; saveState(); renderChatHistory(); } });
+document.querySelectorAll('.chat-sug-chip').forEach((b) => b.addEventListener('click', () => { chatInput.value = b.dataset.prompt; autoResizeChatInput(); chatInput.focus(); }));
+function avgOf(m) { const v = Object.values(m).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; }
+function parseNum(s) { return parseFloat(String(s).replace(',', '.')); }
+
+function executeAppAction(act) {
+  if (!act || typeof act !== 'object') return null;
+  const dateKey = keyFromDate(selectedDate), type = (act.type || act.action || '').toLowerCase();
+  if (type === 'exercise' || type === 'set' || type === 'add_exercise_set') {
+    const name = (act.name || act.exercise || 'Latihan').trim();
+    if (/(?:skip|tali|lari|jog|treadmill|treadmil)/i.test(name)) return executeAppAction({ type: 'cardio', cardioType: name, sets: act.sets, reps: act.reps, amount: act.reps && act.sets ? act.reps * act.sets : (act.reps || act.amount), detail: act.detail });
+    const w = parseNum(act.weight != null ? act.weight : act.beban) || 0, r = parseInt(act.reps || 0, 10), isD = !!(act.isDropset || act.dropset);
+    if (!workoutSessions[dateKey]) workoutSessions[dateKey] = { title: planTextForDate(selectedDate) || 'Sesi Latihan', exercises: [] };
+    currentSessionKey = dateKey; exercises = workoutSessions[dateKey].exercises;
+    let ex = exercises.find((e) => e.name.toLowerCase() === name.toLowerCase());
+    if (!ex) { exSeq++; ex = { id: 'ex' + exSeq, name, sub: '', sets: [] }; exercises.push(ex); }
+    if (isD) ex.sets.push({ type: 'dropset', subs: [{ reps: r || 10, beban: w, rpe: 0 }, { reps: r || 10, beban: Math.round(w * 0.8 * 2) / 2, rpe: 0 }, { reps: r || 10, beban: Math.round(w * 0.6 * 2) / 2, rpe: 0 }] });
+    else for (let k = 0; k < Math.min(Math.max(parseInt(act.sets || 1, 10), 1), 10); k++) ex.sets.push({ type: 'regular', reps: r || 10, beban: w, rpe: 0 });
+    renderExercises(); renderSummary(); updateExerciseHistoryFor(ex); uiState.selectedExercise = ex.name; refreshCalendarDots(); scheduleChartsRender(); saveState();
+    return { text: `${name}${isD ? ' (Dropset)' : ''} ${w ? w + 'kg' : ''} ${r ? '× ' + r : ''}`, tab: 'latihan', tabName: 'Tab Latihan' };
+  }
+  if (type === 'dropset') return executeAppAction({ ...act, type: 'exercise', isDropset: true });
+  if (type === 'schedule' || type === 'jadwal') {
+    let start = String(act.start || '08:00').replace('.', ':'), end = String(act.end || '').replace('.', ':');
+    if (!start.includes(':')) start = start.padStart(2, '0') + ':00'; if (start.length === 4) start = '0' + start;
+    if (!end) end = toTime(toMin(start) + 60); else { if (!end.includes(':')) end = end.padStart(2, '0') + ':00'; if (end.length === 4) end = '0' + end; }
+    const title = (act.title || 'Latihan').trim();
+    schedule.push({ start, end, title, cat: /(?:latihan|gym|lari|cardio)/i.test(title) ? 'Latihan' : 'Kerja', done: false });
+    renderSchedule(); renderHomeDashboard(); saveState();
+    return { text: `Jadwal ${title} (${start}–${end})`, tab: 'jadwal', tabName: 'Jadwal' };
+  }
+  if (type === 'cardio') {
+    const cRaw = (act.cardioType || 'lari').toLowerCase();
+    const target = /(?:skip|tali)/.test(cRaw) ? 'skipping' : /tread/.test(cRaw) ? 'treadmill' : 'lari';
+    const day = ensureDay(dateKey); if (!day.cardioSets) day.cardioSets = {};
+    let total = 0, desc = '';
+    if (target === 'skipping') {
+      const sets = parseInt(act.sets || 0, 10), reps = parseNum(act.reps || 0), amt = parseNum(act.amount || 0);
+      const det = Array.isArray(act.detail) ? act.detail : (sets > 0 && reps > 0 ? Array(sets).fill(reps) : [reps || amt || 0]);
+      total = det.reduce((a, b) => a + b, 0); day.cardioSets.skipping = det; desc = `${fmt(total)} reps skipping`;
+    } else if (target === 'lari') {
+      total = parseNum(act.distance || act.amount || 0); desc = `${fmt(total)} km lari`;
+    } else {
+      total = parseNum(act.duration || act.amount || 0); desc = `${fmt(total)} menit treadmill`;
+    }
+    const arr = day.cardio[target]; if (arr.length) arr[arr.length - 1] = total; else arr.push(total);
+    refreshCardioDisplay(); refreshCalendarDots(); scheduleChartsRender(); saveState();
+    return { text: desc, tab: 'cardio', tabName: 'Tab Lari' };
+  }
+  if (type === 'body' || type === 'sleep' || type === 'weight' || type === 'height') {
+    const m = (act.metric || type).toLowerCase(), v = parseNum(act.value || act.amount) || 0;
+    if (m.includes('sleep') || m.includes('tidur')) ensureDay(dateKey).sleep = v;
+    else if (m.includes('weight') || m.includes('berat')) ensureDay(dateKey).weight = v;
+    else if (m.includes('height') || m.includes('tinggi')) ensureDay(dateKey).height = v;
+    saveState(); refreshBioInputs(); refreshCalendarDots(); scheduleChartsRender();
+    return { text: `${m} ${fmt(v)}`, tab: 'kalender', tabName: 'Tab Progres' };
+  }
+  return null;
+}
+
+function buildActionResultCard(logs) {
+  if (!logs.length) return '';
+  const tabs = []; logs.forEach((l) => { if (!tabs.find((t) => t.tab === l.tab)) tabs.push(l); });
+  return `<div class="acr-box"><div class="acr-title">✓ Tercatat ke Velox:</div>${logs.map((l) => `<div class="acr-item">• ${esc(l.text)}</div>`).join('')}
+    <div class="acr-btns">${tabs.map((t) => `<button class="acr-tab-btn" onclick="goToScreen('${t.tab}')">Buka ${t.tabName} →</button>`).join('')}</div></div>`;
+}
+
+function tryParseCommand(raw) {
+  const t = raw.toLowerCase();
+  if (/^(berapa|gimana|apakah|kapan|jam berapa)\b|\?/.test(t) && !/(catat|masukin|tambah|jadwalkan|isi)/.test(t)) return null;
+  if (/\b(skipping|skiping|lari|jog|run|treadmill|treadmil)\b/i.test(t)) {
+    const cType = /\b(skipping|skiping)\b/i.test(t) ? 'skipping' : /\b(treadmill|treadmil)\b/i.test(t) ? 'treadmill' : 'lari';
+    const comma = t.match(/(\d+(?:[.,]\d+)?(?:\s*,\s*\d+(?:[.,]\d+)?)+)/);
+    if (comma) { const nums = comma[1].split(',').map((s) => parseNum(s.trim()) || 0).filter((n) => n > 0); const log = executeAppAction({ type: 'cardio', cardioType: cType, detail: nums }); if (log) return 'Sip! ' + log.text + ' dicatat.' + buildActionResultCard([log]); }
+    const sM = t.match(/(\d+)\s*set/i), rM = t.match(/(\d+)\s*reps?/i), xM = t.match(/(\d+)\s*[x×]\s*(\d+)/i), num = t.match(/(\d+(?:[.,]\d+)?)/);
+    let sets = sM ? parseInt(sM[1], 10) : 0, reps = rM ? parseNum(rM[1]) : 0;
+    if (!sets && !reps && xM) { sets = parseInt(xM[1], 10); reps = parseInt(xM[2], 10); }
+    const log = executeAppAction({ type: 'cardio', cardioType: cType, sets, reps, amount: num ? parseNum(num[1]) : 0, distance: num ? parseNum(num[1]) : 0, duration: num ? parseNum(num[1]) : 0 });
+    if (log) return 'Sip! ' + log.text + ' dicatat.' + buildActionResultCard([log]);
+  }
+  if (/\btidur\b/.test(t)) { const m = t.match(/(\d+(?:[.,]\d+)?)/); if (m) { const log = executeAppAction({ type: 'body', metric: 'sleep', value: parseNum(m[1]) }); if (log) return 'Oke! ' + log.text + buildActionResultCard([log]); } }
+  if (/\bberat\b|\bbb\b/.test(t)) { const m = t.match(/(\d+(?:[.,]\d+)?)/); if (m) { const log = executeAppAction({ type: 'body', metric: 'weight', value: parseNum(m[1]) }); if (log) return 'Oke! ' + log.text + buildActionResultCard([log]); } }
+  if (/\b(jadwal|jadwalkan|agenda|ingetin|reminder)\b/.test(t) && /\d{1,2}/.test(t)) {
+    const tm = t.match(/(\d{1,2}(?:[:.]\d{2})?)\s*(?:sampai|-|hingga)?\s*(\d{1,2}(?:[:.]\d{2})?)?/);
+    if (tm) { const title = t.replace(/.*?(?:jadwal|jadwalkan|agenda|ingetin|reminder)/i, '').replace(/(?:jam|\d{1,2}[:.]\d{2}|sampai|-|hingga)/gi, '').trim() || 'Latihan'; const log = executeAppAction({ type: 'schedule', start: tm[1], end: tm[2] || '', title: title.charAt(0).toUpperCase() + title.slice(1) }); if (log) return 'Siap! ' + log.text + buildActionResultCard([log]); }
+  }
+  if (/\bdropset\b/.test(t)) {
+    const kg = t.match(/(\d+(?:[.,]\d+)?)\s*kg/), reps = t.match(/(\d+)\s*reps?/);
+    const name = t.replace(/.*?\bdropset\b/i, '').replace(/\d+(?:[.,]\d+)?\s*(?:kg|reps?)/gi, '').trim() || 'Dropset';
+    const log = executeAppAction({ type: 'dropset', name: name.charAt(0).toUpperCase() + name.slice(1), weight: kg ? parseNum(kg[1]) : 0, reps: reps ? parseInt(reps[1], 10) : 10 });
+    if (log) return 'Mantap! ' + log.text + buildActionResultCard([log]);
+  }
+  const kg = t.match(/(\d+(?:[.,]\d+)?)\s*kg/), reps = t.match(/(\d+)\s*reps?/), sets = t.match(/(\d+)\s*set/);
+  if (kg || reps || sets) {
+    let name = t.replace(/(?:catat|tambah|latihan)/gi, '').replace(/\d+(?:[.,]\d+)?\s*(?:kg|reps?|set)/gi, '').trim();
+    if (name.length >= 2) { const log = executeAppAction({ type: 'exercise', name: name.charAt(0).toUpperCase() + name.slice(1), weight: kg ? parseNum(kg[1]) : 0, reps: reps ? parseInt(reps[1], 10) : 10, sets: sets ? parseInt(sets[1], 10) : 1 }); if (log) return 'Tercatat! ' + log.text + buildActionResultCard([log]); }
+  }
+  return null;
+}
+
+function generateCoachReply(raw) {
+  const t = raw.toLowerCase();
+  if (/waktu terbaik|kapan.*latihan/.test(t)) return generateWorkoutRecommendation().text;
+  if (/tidur/.test(t)) { const sm = {}; Object.keys(dailyLogs).forEach((k) => { sm[k] = dailyLogs[k].sleep; }); const a = avgOf(sm); return a ? `Rata-rata tidur kamu ${fmt(a)} jam.` : 'Belum ada data tidur.'; }
+  return 'Ketik perintah cepat seperti "Catat lari 5km", "Bench Press 60kg 10 reps 3 set", atau aktifkan mode Online untuk konsultasi & analisis foto AI Vision.';
+}
+
+async function callOnlineAI(userText, photoDataUrl) {
+  const sys = `Kamu Velox Coach, asisten olahraga & lari AI berbahasa Indonesia. Data: ${exercises.length} exercise hari ini, ${gpsSessions.length} sesi lari tersimpan. Jika melampirkan foto makanan/form gym, analisis ringkas.`;
+  const userContent = photoDataUrl ? [{ type: 'text', text: userText || 'Analisis foto ini.' }, { type: 'image_url', image_url: { url: photoDataUrl } }] : userText;
+  const payload = {
+    endpoint: aiSettings.endpoint || undefined,
+    model: (photoDataUrl && (!aiSettings.model || !aiSettings.model.includes('vision'))) ? 'llama-3.2-11b-vision-preview' : (aiSettings.model || undefined),
+    messages: [{ role: 'system', content: sys }, { role: 'user', content: userContent }],
+    max_tokens: photoDataUrl ? 850 : 550
+  };
+  if (aiSettings.apiKey) payload.apiKey = aiSettings.apiKey;
+  const res = await fetch(`${API_BASE}/.netlify/functions/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || 'Error ' + res.status); }
+  const data = await res.json();
+  return (data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+let currentAttachedPhoto = null;
+document.getElementById('chatPhotoBtn').addEventListener('click', () => document.getElementById('chatPhotoInput').click());
+document.getElementById('chatPhotoInput').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0]; if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxD = 900; let w = img.width, h = img.height;
+      if (w > maxD || h > maxD) { if (w > h) { h = Math.round((h * maxD) / w); w = maxD; } else { w = Math.round((w * maxD) / h); h = maxD; } }
+      const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const dataUrl = c.toDataURL('image/jpeg', 0.78);
+      currentAttachedPhoto = { dataUrl, name: f.name };
+      document.getElementById('chatPhotoThumb').src = dataUrl; document.getElementById('chatPhotoName').textContent = f.name;
+      document.getElementById('chatPhotoPreviewWrap').classList.add('show'); e.target.value = '';
+    };
+    img.src = r.result;
+  };
+  r.readAsDataURL(f);
+});
+document.getElementById('chatPhotoRemoveBtn').addEventListener('click', () => { currentAttachedPhoto = null; document.getElementById('chatPhotoPreviewWrap').classList.remove('show'); });
+
+function autoResizeChatInput() { chatInput.style.height = 'auto'; chatInput.style.height = Math.min(chatInput.scrollHeight, 104) + 'px'; }
+async function processAiTurn(text, photoUrl) {
+  showTypingIndicator();
+  if (!photoUrl && text) { const cmd = tryParseCommand(text); if (cmd) { hideTypingIndicator(); pushChatBubble('ai', cmd); return; } }
+  if (aiSettings.online) {
+    try { const rep = await callOnlineAI(text, photoUrl); hideTypingIndicator(); pushChatBubble('ai', rep); }
+    catch (err) { hideTypingIndicator(); pushChatBubble('ai', `${generateCoachReply(text)} (${err.message})`); }
+  } else {
+    setTimeout(() => { hideTypingIndicator(); pushChatBubble('ai', photoUrl ? 'Foto diterima (Offline). Aktifkan mode Online di kanan atas untuk analisis AI Vision.' : generateCoachReply(text)); }, 320);
+  }
+}
+async function sendChat() {
+  const text = chatInput.value.trim(), photo = currentAttachedPhoto; if (!text && !photo) return;
+  const photoUrl = photo ? photo.dataUrl : null;
+  currentAttachedPhoto = null; document.getElementById('chatPhotoPreviewWrap').classList.remove('show');
+  chatInput.value = ''; autoResizeChatInput(); pushChatBubble('user', text, photoUrl); await processAiTurn(text, photoUrl);
+}
+document.getElementById('chatSendBtn').addEventListener('click', sendChat);
+chatInput.addEventListener('input', autoResizeChatInput);
+chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
+
+document.getElementById('aiSettingsToggle').addEventListener('click', () => { const p = document.getElementById('aiSettingsPanel'); p.style.display = p.style.display === 'none' ? 'block' : 'none'; });
+function refreshApiKeyDisplay() { document.getElementById('apiKeyMasked').textContent = aiSettings.apiKey ? aiSettings.apiKey.slice(0, 4) + '••••' + aiSettings.apiKey.slice(-4) : 'Default (Server)'; }
+function updateChatModeUI() { const d = document.getElementById('aiModeDesc'); d.textContent = aiSettings.online ? 'Mode Online (AI Vision Aktif)' : 'Logika lokal instan di HP — gratis & ringan.'; d.style.color = aiSettings.online ? 'var(--orange-hi)' : 'var(--text-2)'; }
+document.getElementById('aiModeSeg').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { document.getElementById('aiModeSeg').querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); aiSettings.online = b.dataset.mode === 'online'; updateChatModeUI(); saveState(); }));
+document.getElementById('aiEndpoint').addEventListener('input', function () { aiSettings.endpoint = this.value; saveState(); });
+document.getElementById('aiModel').addEventListener('input', function () { aiSettings.model = this.value; saveState(); });
+document.getElementById('apiKeyEditBtn').addEventListener('click', () => { document.getElementById('apiKeyDisplayRow').style.display = 'none'; document.getElementById('apiKeyEditRow').style.display = 'flex'; document.getElementById('aiApiKeyInput').value = aiSettings.apiKey || ''; });
+document.getElementById('apiKeySaveBtn').addEventListener('click', () => { aiSettings.apiKey = document.getElementById('aiApiKeyInput').value.trim(); document.getElementById('apiKeyEditRow').style.display = 'none'; document.getElementById('apiKeyDisplayRow').style.display = 'flex'; refreshApiKeyDisplay(); saveState(); });
+
+/* =========================================================
+   BOOT
+   ========================================================= */
+initNativeShell(async (deepLinkUrl) => {
+  if (deepLinkUrl.startsWith('ferro://strava-callback')) {
+    try {
+      const sess = await processStravaDeepLink(deepLinkUrl, stravaSettings);
+      if (sess && sess.accessToken) {
+        stravaSettings.accessToken = sess.accessToken;
+        stravaSettings.refreshToken = sess.refreshToken;
+        stravaSettings.expiresAt = sess.expiresAt;
+        stravaSettings.athlete = sess.athlete;
+        saveState(); updateStravaUIStatus(); closeStravaModal();
+        showToast('✓ Strava terhubung — mengimpor riwayat aktivitas kamu…');
+        handleImportFullStravaArchive();
+      }
+    } catch (err) { showToast(err.message || 'Gagal menghubungkan Strava'); }
+  }
+});
+
+initGpsModule();
+renderGpsSessions();
+updateStravaUIStatus();
+renderWeekPlan();
+renderSchedule();
+refreshSettingsUI();
+renderRestTimer();
+document.getElementById('rangeToggle').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.range === uiState.range));
+document.getElementById('bodyMetricSwitch').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.metric === bodyMetric));
+switchCardioSubView(currentCardioType);
+updateDateDisplays();
+refreshCalendarDots();
+renderAllCharts();
+renderChatHistory();
+document.getElementById('aiModeSeg').querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b.dataset.mode === 'online') === !!aiSettings.online));
+document.getElementById('aiEndpoint').value = aiSettings.endpoint || '';
+document.getElementById('aiModel').value = aiSettings.model || '';
+refreshApiKeyDisplay();
+updateChatModeUI();
+syncVeloxNativeWidget();
+
+let saveTimer;
+document.querySelector('.app-main').addEventListener('input', () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveState, 400); });
+window.addEventListener('beforeunload', saveState);

@@ -1,0 +1,90 @@
+// Lightweight XSS-safe Markdown Renderer supporting headings, bold, italic, code, lists, and tables
+function escapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderInline(text) {
+  let out = escapeHtml(text);
+  out = out.replace(/`([^`]+)`/g, '<code class="md-code">$1</code>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  return out;
+}
+
+export function renderMarkdown(raw) {
+  if (!raw) return '';
+  // Preserve already-rendered HTML blocks such as action result cards (.acr-box)
+  const acrIdx = raw.indexOf('<div class="acr-box">');
+  let mdPart = raw;
+  let tailHtml = '';
+  if (acrIdx !== -1) {
+    mdPart = raw.slice(0, acrIdx);
+    tailHtml = raw.slice(acrIdx);
+  }
+
+  // If string already contains legacy <br> tags without markdown tables, normalize breaks
+  mdPart = mdPart.replace(/<br\s*\/?>/gi, '\n');
+
+  const lines = mdPart.split('\n');
+  let html = '';
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i].trimEnd();
+
+    // Markdown Table: header | ... | followed by | --- | --- |
+    if (line.trim().startsWith('|') && i + 1 < lines.length && /^\s*\|[\s\-:|]+\|\s*$/.test(lines[i + 1])) {
+      const headers = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => renderInline(c.trim()));
+      i += 2;
+      let rowsHtml = '';
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        const cols = lines[i].trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => renderInline(c.trim()));
+        rowsHtml += `<tr>${cols.map((c) => `<td>${c}</td>`).join('')}</tr>`;
+        i++;
+      }
+      html += `<div class="md-table-wrap"><table class="md-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+      continue;
+    }
+
+    // Headings
+    const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      html += `<div class="md-h">${renderInline(hMatch[2])}</div>`;
+      i++;
+      continue;
+    }
+
+    // Bullet / Numbered list
+    if (/^\s*[-*•]\s+/.test(line)) {
+      let items = '';
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        items += `<li>${renderInline(lines[i].replace(/^\s*[-*•]\s+/, ''))}</li>`;
+        i++;
+      }
+      html += `<ul class="md-list">${items}</ul>`;
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      let items = '';
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items += `<li>${renderInline(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`;
+        i++;
+      }
+      html += `<ol class="md-list">${items}</ol>`;
+      continue;
+    }
+
+    if (line.trim() === '') {
+      html += '<div style="height:5px;"></div>';
+    } else {
+      html += `<p class="md-p">${renderInline(line)}</p>`;
+    }
+    i++;
+  }
+
+  return html + tailHtml;
+}
