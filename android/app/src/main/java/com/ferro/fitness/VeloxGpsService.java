@@ -9,6 +9,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -21,6 +23,7 @@ import android.os.PowerManager;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 
 import com.google.android.gms.location.FusedLocationProviderClient;
 import com.google.android.gms.location.Granularity;
@@ -42,6 +45,8 @@ public class VeloxGpsService extends Service implements LocationListener {
     public static final String ACTION_PAUSE = "VELOX_GPS_PAUSE";
     public static final String ACTION_RESUME = "VELOX_GPS_RESUME";
     public static final String ACTION_STOP = "VELOX_GPS_STOP";
+    public static final String ACTION_WARMUP = "VELOX_GPS_WARMUP";
+    public static final String ACTION_STOP_WARMUP = "VELOX_GPS_STOP_WARMUP";
 
     private static final String CHANNEL_ID = "velox_gps_channel";
     private static final int NOTIF_ID = 8821;
@@ -49,7 +54,14 @@ public class VeloxGpsService extends Service implements LocationListener {
     private FusedLocationProviderClient fusedClient;
     private LocationCallback fusedCallback;
     private LocationManager locationManager;
+    private GnssStatus.Callback gnssCallback;
     private boolean usingFused = false;
+    private boolean isWarmingUp = false;
+
+    private int satUsed = 0;
+    private int satTotal = 0;
+    private boolean multiBand = false;
+    private long lastElapsedNanos = 0;
 
     private PowerManager.WakeLock wakeLock;
     private Handler tickerHandler;
@@ -116,12 +128,33 @@ public class VeloxGpsService extends Service implements LocationListener {
             resumeSession();
         } else if (ACTION_STOP.equals(action)) {
             stopSession();
+        } else if (ACTION_WARMUP.equals(action)) {
+            if (!isRunning) {
+                isWarmingUp = true;
+                requestLocationUpdates();
+            }
+        } else if (ACTION_STOP_WARMUP.equals(action)) {
+            if (isWarmingUp && !isRunning) {
+                isWarmingUp = false;
+                removeLocationUpdates();
+            }
         }
         return START_STICKY;
     }
 
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Keep foreground GPS alive when user swipes app from recents during active workout
+        if (isRunning) {
+            persistSnapshot(true);
+            return;
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
     @SuppressLint("MissingPermission")
     private void startSession() {
+        isWarmingUp = false;
         isRunning = true;
         isPaused = false;
         startedAt = System.currentTimeMillis();
@@ -133,6 +166,7 @@ public class VeloxGpsService extends Service implements LocationListener {
         currentSpeedKmh = 0;
         kalmanVariance = -1;
         kalmanLastMs = 0;
+        lastElapsedNanos = 0;
         lastFilteredLoc = null;
         lastMotionMs = startedAt;
         speedWindow.clear();
@@ -143,7 +177,8 @@ public class VeloxGpsService extends Service implements LocationListener {
         while (splitsArr.length() > 0) splitsArr.remove(0);
 
         acquireWakeLock();
-        startForeground(NOTIF_ID, buildNotification("00:00 · 0.00 km"));
+        int fgType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0;
+        ServiceCompat.startForeground(this, NOTIF_ID, buildNotification("00:00 · 0.00 km"), fgType);
         requestLocationUpdates();
         startTicker();
         persistSnapshot(true);
@@ -188,8 +223,34 @@ public class VeloxGpsService extends Service implements LocationListener {
 
     @SuppressLint("MissingPermission")
     private void requestLocationUpdates() {
+        removeLocationUpdates();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && locationManager != null) {
+            try {
+                gnssCallback = new GnssStatus.Callback() {
+                    @Override
+                    public void onSatelliteStatusChanged(@NonNull GnssStatus status) {
+                        int total = status.getSatelliteCount();
+                        int used = 0;
+                        boolean dual = false;
+                        for (int i = 0; i < total; i++) {
+                            if (status.usedInFix(i)) used++;
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && status.hasCarrierFrequencyHz(i)) {
+                                float freqMHz = status.getCarrierFrequencyHz(i) / 1_000_000f;
+                                if (freqMHz > 1150f && freqMHz < 1230f) dual = true; // L5 / E5a / B2a band
+                            }
+                        }
+                        satTotal = total;
+                        satUsed = used;
+                        multiBand = dual;
+                    }
+                };
+                locationManager.registerGnssStatusCallback(gnssCallback, tickerHandler);
+            } catch (Exception ignored) {}
+        }
+
+        // Simultaneous Fused + Raw Multi-GNSS GPS_PROVIDER for zero-lag hardware fixes
         try {
-            LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+            LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
                 .setMinUpdateIntervalMillis(500L)
                 .setMaxUpdateDelayMillis(0L)
                 .setMinUpdateDistanceMeters(0f)
@@ -198,17 +259,16 @@ public class VeloxGpsService extends Service implements LocationListener {
                 .build();
             fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper());
             usingFused = true;
-            return;
         } catch (Exception ignored) {
             usingFused = false;
         }
-        // Fallback to pure GPS_PROVIDER only (never mix NETWORK_PROVIDER cell/Wi-Fi jumps)
-        if (locationManager == null) return;
-        try {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
-            }
-        } catch (SecurityException ignored) {}
+        if (locationManager != null) {
+            try {
+                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, this, Looper.getMainLooper());
+                }
+            } catch (SecurityException ignored) {}
+        }
     }
 
     private void removeLocationUpdates() {
@@ -217,6 +277,10 @@ public class VeloxGpsService extends Service implements LocationListener {
         }
         if (locationManager != null) {
             try { locationManager.removeUpdates(this); } catch (Exception ignored) {}
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && gnssCallback != null) {
+                try { locationManager.unregisterGnssStatusCallback(gnssCallback); } catch (Exception ignored) {}
+                gnssCallback = null;
+            }
         }
     }
 
@@ -262,17 +326,31 @@ public class VeloxGpsService extends Service implements LocationListener {
     }
 
     private double processQStdDev() {
-        if ("Ride".equals(sport)) return 7.5;
-        if ("Walk".equals(sport)) return 1.8;
-        return 4.2;
+        if ("Ride".equals(sport)) return 9.5;
+        if ("Walk".equals(sport)) return 2.6;
+        return 6.5;
     }
 
     private void handleIncomingLocation(Location loc) {
-        if (!isRunning || isPaused || loc == null) return;
+        if (loc == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && loc.isMock()) return;
-
-        float acc = loc.hasAccuracy() ? Math.max(2.5f, loc.getAccuracy()) : 99f;
+        float acc = loc.hasAccuracy() ? Math.max(2.0f, loc.getAccuracy()) : 99f;
         lastAccuracy = acc;
+
+        // During pre-run warm-up, keep accuracy/satellite state fresh without recording
+        if (isWarmingUp && !isRunning) {
+            persistSnapshot(false);
+            return;
+        }
+        if (!isRunning || isPaused) return;
+
+        // Deduplicate dual Fused + GPS_PROVIDER updates using monotonic elapsedRealtimeNanos
+        long nanos = loc.getElapsedRealtimeNanos();
+        if (nanos > 0 && nanos <= lastElapsedNanos + 250_000_000L) {
+            return;
+        }
+        if (nanos > 0) lastElapsedNanos = nanos;
+
         long nowMs = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
 
         // Reject degraded cell/poor fixes once locked, unless stale > 12s
@@ -338,23 +416,23 @@ public class VeloxGpsService extends Service implements LocationListener {
             double dKm = dMeters / 1000.0;
             distanceKm += dKm;
 
-            // 10-second rolling path speed + Doppler velocity fusion
+            // 3-second rolling path speed + Doppler velocity fusion for instant Strava-grade pace
             long sysNow = System.currentTimeMillis();
             speedWindow.addLast(new double[]{ sysNow, dMeters });
-            while (!speedWindow.isEmpty() && sysNow - speedWindow.peekFirst()[0] > 10000L) {
+            while (!speedWindow.isEmpty() && sysNow - speedWindow.peekFirst()[0] > 3000L) {
                 speedWindow.removeFirst();
             }
             double winDist = 0;
             for (double[] item : speedWindow) winDist += item[1];
             double winSec = speedWindow.size() >= 2
-                ? Math.max(1.5, (speedWindow.peekLast()[0] - speedWindow.peekFirst()[0]) / 1000.0)
+                ? Math.max(1.0, (speedWindow.peekLast()[0] - speedWindow.peekFirst()[0]) / 1000.0)
                 : dtSec;
             double pathSpeedKmh = (winDist / winSec) * 3.6;
             double dopplerKmh = dopplerMoving ? loc.getSpeed() * 3.6 : pathSpeedKmh;
             double targetSpeed = (dopplerMoving && acc <= 16f)
-                ? (dopplerKmh * 0.58 + pathSpeedKmh * 0.42)
+                ? (dopplerKmh * 0.75 + pathSpeedKmh * 0.25)
                 : pathSpeedKmh;
-            currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * 0.4 + targetSpeed * 0.6) : targetSpeed;
+            currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * 0.25 + targetSpeed * 0.75) : targetSpeed;
 
             // EMA elevation smoothing with 1.5m hysteresis
             if (loc.hasAltitude()) {
@@ -427,6 +505,9 @@ public class VeloxGpsService extends Service implements LocationListener {
             snap.put("distanceKm", Math.round(distanceKm * 1000.0) / 1000.0);
             snap.put("elevGain", Math.round(elevGain));
             snap.put("accuracy", Math.round(lastAccuracy));
+            snap.put("satUsed", satUsed);
+            snap.put("satTotal", satTotal);
+            snap.put("multiBand", multiBand);
             snap.put("speedKmh", Math.round(currentSpeedKmh * 10.0) / 10.0);
             snap.put("splits", splitsArr);
             snap.put("points", pointsArr);

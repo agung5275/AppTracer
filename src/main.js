@@ -1,4 +1,3 @@
-import '@fontsource/dotgothic16/400.css';
 import '@fontsource/space-grotesk/400.css';
 import '@fontsource/space-grotesk/500.css';
 import '@fontsource/space-grotesk/600.css';
@@ -22,7 +21,9 @@ import {
   syncScheduledAlarms,
   exportTextFileNative,
   shareImageDataUrlNative,
-  setNativeSystemTheme
+  setNativeSystemTheme,
+  warmUpNativeGps,
+  requestBatteryOptExemption
 } from './native.js';
 import {
   checkStravaServerEnv,
@@ -212,7 +213,7 @@ function goToScreen(name) {
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.screen === target));
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === target));
   if (target === 'home') renderHomeDashboard();
-  if (target === 'cardio' && currentCardioType === 'lari_gps' && gpsTracker) gpsTracker.initMap();
+  if (target === 'cardio' && currentCardioType === 'lari_gps' && gpsTracker) { gpsTracker.initMap(); warmUpNativeGps(); }
   if (target === 'kalender') setProgresSubView(uiState.progresSub || 'stats');
   document.documentElement.scrollTop = 0;
   document.body.scrollTop = 0;
@@ -1143,7 +1144,8 @@ function initGpsModule() {
     onTick: (st) => {
       document.getElementById('gpsStatusBadge').classList.toggle('live', st.state === 'running');
       document.getElementById('gpsStatusText').textContent = st.state === 'running' ? 'GPS LIVE' : st.state === 'paused' ? 'JEDA' : 'GPS SIAP';
-      document.getElementById('gpsAccBadge').textContent = st.accuracy != null ? `AKURASI: ±${st.accuracy}m` : 'AKURASI: —';
+      const satStr = st.satTotal > 0 ? ` · SAT ${st.satUsed}/${st.satTotal}${st.multiBand ? ' · L1+L5' : ''}` : '';
+      document.getElementById('gpsAccBadge').textContent = st.accuracy != null ? `±${st.accuracy}m${satStr}` : (satStr ? satStr.slice(3) : 'AKURASI: —');
       document.getElementById('gpsDistVal').innerHTML = `${st.distanceKm.toFixed(2)}<span>KM</span>`;
       document.getElementById('gpsTimerVal').textContent = formatDurationHMS(st.durationSec);
 
@@ -1192,7 +1194,7 @@ makeExclusive(document.getElementById('gpsSportSwitch'), (sport) => {
   const rtWrap = document.getElementById('runTypePills');
   const briefWrap = document.getElementById('runModeBriefCard');
   if (rtWrap) rtWrap.style.display = sport === 'Run' ? 'flex' : 'none';
-  if (briefWrap) briefWrap.style.display = sport === 'Run' ? 'flex' : 'none';
+  if (briefWrap) briefWrap.style.display = 'none';
 });
 
 const rmbTargetEl = document.getElementById('rmbTargetKmInput');
@@ -1210,15 +1212,26 @@ if (rmbTargetEl) {
 
 const runTypePillsEl = document.getElementById('runTypePills');
 if (runTypePillsEl) {
+  const briefWrap = document.getElementById('runModeBriefCard');
+  if (briefWrap) briefWrap.style.display = 'none';
   runTypePillsEl.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-runtype]');
     if (!btn) return;
     hapticTap('light');
+    const wasActive = btn.classList.contains('active');
+    const rt = btn.dataset.runtype || 'Easy Run';
+    if (wasActive) {
+      if (briefWrap) {
+        const isOpen = briefWrap.style.display === 'flex';
+        briefWrap.style.display = isOpen ? 'none' : 'flex';
+      }
+      return;
+    }
     runTypePillsEl.querySelectorAll('.run-type-pill').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    const rt = btn.dataset.runtype || 'Easy Run';
     if (gpsTracker) gpsTracker.runType = rt;
     updateRunModeBrief(rt);
+    if (briefWrap) briefWrap.style.display = 'none';
   });
 }
 
@@ -1234,6 +1247,7 @@ if (gpsLapBtnEl) {
 
 document.getElementById('gpsStartBtn').addEventListener('click', async () => {
   try {
+    requestBatteryOptExemption();
     await gpsTracker.start();
     document.getElementById('gpsControlsIdle').style.display = 'none';
     document.getElementById('gpsControlsActive').style.display = 'flex';
@@ -1591,7 +1605,7 @@ function switchCardioSubView(type) {
   document.getElementById('gpsPanel').style.display = isRun ? '' : 'none';
   document.getElementById('manualCardioPanel').style.display = isRun ? 'none' : 'block';
   document.getElementById('cardioTypeSwitch').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.type === norm));
-  if (isRun && gpsTracker) requestAnimationFrame(() => gpsTracker.initMap());
+  if (isRun && gpsTracker) requestAnimationFrame(() => { gpsTracker.initMap(); warmUpNativeGps(); });
   else if (!isRun) { refreshRingkasFields(); updateDetailLabelButton(); buildDetailRows(3); refreshCardioDisplay(); }
   saveState();
 }
@@ -2518,34 +2532,47 @@ function extractAndApplyVeloxActions(rawReply) {
   return cleaned + (logs.length ? buildActionResultCard(logs) : '');
 }
 
-async function callOnlineAI(userText, photoDataUrl) {
+async function callOnlineAI(userText, photoDataUrl, attachedFile = null) {
   const athleteCtx = buildAthleteContextForAI();
   const sys = `Kamu adalah Velox Coach Pro, pelatih lari (running coach), strength & conditioning specialist, dan sports nutritionist elit berbahasa Indonesia.
 Kamu TERHUBUNG LANGSUNG dengan seluruh data olahraga pengguna di aplikasi Velox & Strava tanpa perlu langganan tambahan:
 ${athleteCtx}
 
 ATURAN JAWABAN:
-1. Jawab ringkas, padat, langsung ke inti, praktis, dan berbasis sport science (VDOT/Jack Daniels, zona pace Easy/Tempo/Interval/Long Run, progressive overload, recovery). Hindari basa-basi panjang atau FAQ yang tidak diminta agar jawaban selalu selesai utuh.
-2. Gunakan format Markdown yang rapi: **teks tebal**, daftar poin singkat, dan gunakan **Tabel Markdown** (\`| Hari | Sesi | Target |\`, tanpa tag HTML \`<br>\` di dalam sel tabel) saat menyajikan program latihan, perbandingan pace/zona, atau ringkasan data.
+1. Berpikir secara mendalam dan sistematis sebelum menjawab pertanyaan kompleks (analisis latihan, periodisasi, cedera, strategi race, evaluasi data GPX/CSV, atau perbandingan pace/HR). Jawab langsung ke inti, praktis, dan berbasis sport science (VDOT/Jack Daniels, zona pace Easy/Tempo/Interval/Long Run, progressive overload, recovery).
+2. Gunakan format Markdown yang rapi: **teks tebal**, daftar poin terstruktur, dan **Tabel Markdown** (\`| Hari | Sesi | Target |\`, tanpa tag HTML \`<br>\` di dalam sel tabel) saat menyajikan program latihan, perbandingan pace/zona, atau ringkasan data.
 3. Jika pengguna mengirim link YouTube (transkrip otomatis dilampirkan di pesan user), pelajari isinya lalu rangkum ilmu utamanya dan kaitkan dengan latihan pengguna.
-4. Jika pengguna meminta dibuatkan **Program Latihan** (misal: Lari 10K sub 60 menit, Half Marathon 21K non-stop, 5K PB, atau program Gym/Workout), sajikan tabel program lengkapnya DAN sertakan blok JSON di paling akhir jawaban persis dengan tag berikut agar otomatis diterapkan ke Rencana Mingguan aplikasi:
-<velox_action>{"type":"program","title":"Program 10K Sub 60","weeklyKmTarget":28,"weekPlan":[{"day":"Senin","plan":"Rest / Core Mobility"},{"day":"Selasa","plan":"Interval 6x800m @ 5:35/km"},{"day":"Rabu","plan":"Strength Gym Upper/Core"},{"day":"Kamis","plan":"Tempo Run 5km @ 5:55/km"},{"day":"Jumat","plan":"Rest"},{"day":"Sabtu","plan":"Easy Run 4km @ 6:45/km"},{"day":"Minggu","plan":"Long Run 10-12km @ 6:50/km"}]}</velox_action>
-5. Jika melampirkan foto makanan/form gym/sepatu/hasil lari, analisis secara mendalam dan akurat.`;
+4. Jika pengguna melampirkan **file** (GPX, TCX, CSV, JSON, TXT) atau **foto/screenshot** (Strava, jam GPS, makanan, sepatu, form gym), baca seluruh angka, metrik, dan detail visualnya dengan teliti, lalu berikan analisis mendalam beserta rekomendasi aksi konkret.
+5. Jika pengguna meminta dibuatkan **Program Latihan** (misal: Lari 10K sub 60 menit, Half Marathon 21K non-stop, 5K PB, atau program Gym/Workout), sajikan tabel program lengkapnya DAN sertakan blok JSON di paling akhir jawaban persis dengan tag berikut agar otomatis diterapkan ke Rencana Mingguan aplikasi:
+<velox_action>{"type":"program","title":"Program 10K Sub 60","weeklyKmTarget":28,"weekPlan":[{"day":"Senin","plan":"Rest / Core Mobility"},{"day":"Selasa","plan":"Interval 6x800m @ 5:35/km"},{"day":"Rabu","plan":"Strength Gym Upper/Core"},{"day":"Kamis","plan":"Tempo Run 5km @ 5:55/km"},{"day":"Jumat","plan":"Rest"},{"day":"Sabtu","plan":"Easy Run 4km @ 6:45/km"},{"day":"Minggu","plan":"Long Run 10-12km @ 6:50/km"}]}</velox_action>`;
 
   const priorTurns = chatHistory.slice(-7, -1).filter((m) => m && m.text && !m.photo).map((m) => ({
     role: m.role === 'ai' ? 'assistant' : 'user',
     content: String(m.text).replace(/<div class="acr-box">[\s\S]*?<\/div><\/div>/g, '').slice(0, 1200)
   }));
 
-  const userContent = photoDataUrl
-    ? [{ type: 'text', text: userText || 'Analisis foto ini secara detail.' }, { type: 'image_url', image_url: { url: photoDataUrl } }]
+  const combinedText = attachedFile
+    ? `${userText || 'Analisis file terlampir ini secara mendalam.'}\n\n[LAMPIRAN FILE: ${attachedFile.name}]\n${attachedFile.content}`
     : userText;
+
+  const isComplexQuery = Boolean(attachedFile)
+    || (combinedText && (combinedText.length > 120 || /\b(analisis|evaluasi|program|rencana|kenapa|mengapa|banding|strategi|cedera|pace|zone|zona|vdot|marathon|hm|10k|5k|nutrisi|kalori|grafik|split)\b/i.test(combinedText)));
+
+  const userContent = photoDataUrl
+    ? [{ type: 'text', text: combinedText || 'Analisis foto/screenshot ini secara detail dan akurat.' }, { type: 'image_url', image_url: { url: photoDataUrl } }]
+    : combinedText;
+
+  const baseModel = aiSettings.model || 'llama-3.3-70b-versatile';
+  const chosenModel = photoDataUrl
+    ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+    : (isComplexQuery && baseModel === 'llama-3.3-70b-versatile' ? 'openai/gpt-oss-120b' : baseModel);
 
   const payload = {
     endpoint: aiSettings.endpoint || undefined,
-    model: photoDataUrl ? 'meta-llama/llama-4-scout-17b-16e-instruct' : (aiSettings.model || 'llama-3.3-70b-versatile'),
+    model: chosenModel,
     messages: [{ role: 'system', content: sys }, ...priorTurns, { role: 'user', content: userContent }],
-    max_tokens: 3500
+    max_tokens: 4096,
+    reasoning_effort: isComplexQuery ? 'high' : 'medium'
   };
   if (aiSettings.apiKey) payload.apiKey = aiSettings.apiKey;
   const res = await fetch(`${API_BASE}/.netlify/functions/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -2558,44 +2585,113 @@ ATURAN JAWABAN:
   return extractAndApplyVeloxActions(rawContent);
 }
 
+function summarizeAttachedTextFile(name, rawText) {
+  const lower = (name || '').toLowerCase();
+  const text = String(rawText || '');
+  if (lower.endsWith('.gpx')) {
+    try {
+      const doc = new DOMParser().parseFromString(text, 'application/xml');
+      const pts = Array.from(doc.querySelectorAll('trkpt'));
+      if (pts.length >= 2) {
+        let distM = 0; let elevGain = 0; let prevEle = null;
+        const times = [];
+        const haversine = (aLat, aLon, bLat, bLon) => {
+          const R = 6371000; const toR = (d) => (d * Math.PI) / 180;
+          const dLat = toR(bLat - aLat); const dLon = toR(bLon - aLon);
+          const a = Math.sin(dLat / 2) ** 2 + Math.cos(toR(aLat)) * Math.cos(toR(bLat)) * Math.sin(dLon / 2) ** 2;
+          return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        };
+        let prev = null;
+        pts.forEach((pt) => {
+          const lat = parseFloat(pt.getAttribute('lat'));
+          const lon = parseFloat(pt.getAttribute('lon'));
+          const eleEl = pt.querySelector('ele');
+          const timeEl = pt.querySelector('time');
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+          if (prev) distM += haversine(prev.lat, prev.lon, lat, lon);
+          prev = { lat, lon };
+          if (eleEl) {
+            const ele = parseFloat(eleEl.textContent);
+            if (Number.isFinite(ele)) { if (prevEle !== null && ele > prevEle) elevGain += ele - prevEle; prevEle = ele; }
+          }
+          if (timeEl) { const ms = Date.parse(timeEl.textContent); if (Number.isFinite(ms)) times.push(ms); }
+        });
+        const durSec = times.length >= 2 ? Math.max(1, (times[times.length - 1] - times[0]) / 1000) : 0;
+        const km = distM / 1000;
+        const paceSec = km > 0.05 && durSec > 0 ? durSec / km : 0;
+        const paceStr = paceSec > 0 ? `${Math.floor(paceSec / 60)}:${String(Math.round(paceSec % 60)).padStart(2, '0')}/km` : 'N/A';
+        return `Ringkasan GPX (${pts.length} trackpoints):\n- Jarak Total: ${km.toFixed(2)} km\n- Durasi: ${Math.round(durSec / 60)} menit (${Math.round(durSec)} detik)\n- Pace Rata-rata: ${paceStr}\n- Elevation Gain: ${Math.round(elevGain)} m\n\nCuplikan XML:\n${text.slice(0, 3500)}`;
+      }
+    } catch (_) { /* fallback to raw snippet */ }
+  }
+  return text.slice(0, 12000);
+}
+
 let currentAttachedPhoto = null;
+let currentAttachedFile = null;
 document.getElementById('chatPhotoBtn').addEventListener('click', () => document.getElementById('chatPhotoInput').click());
 document.getElementById('chatPhotoInput').addEventListener('change', (e) => {
   const f = e.target.files && e.target.files[0]; if (!f) return;
-  const r = new FileReader();
-  r.onload = () => {
-    const img = new Image();
-    img.onload = () => {
-      const maxD = 900; let w = img.width, h = img.height;
-      if (w > maxD || h > maxD) { if (w > h) { h = Math.round((h * maxD) / w); w = maxD; } else { w = Math.round((w * maxD) / h); h = maxD; } }
-      const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
-      const dataUrl = c.toDataURL('image/jpeg', 0.78);
-      currentAttachedPhoto = { dataUrl, name: f.name };
-      document.getElementById('chatPhotoThumb').src = dataUrl; document.getElementById('chatPhotoName').textContent = f.name;
+  const isImage = (f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif)$/i.test(f.name || '');
+  if (isImage) {
+    currentAttachedFile = null;
+    const r = new FileReader();
+    r.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxD = 1280; let w = img.width, h = img.height;
+        if (w > maxD || h > maxD) { if (w > h) { h = Math.round((h * maxD) / w); w = maxD; } else { w = Math.round((w * maxD) / h); h = maxD; } }
+        const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+        const dataUrl = c.toDataURL('image/jpeg', 0.85);
+        currentAttachedPhoto = { dataUrl, name: f.name };
+        document.getElementById('chatPhotoThumb').src = dataUrl;
+        document.getElementById('chatPhotoThumb').style.display = 'block';
+        document.getElementById('chatPhotoName').textContent = f.name;
+        document.getElementById('chatPhotoPreviewWrap').classList.add('show'); e.target.value = '';
+      };
+      img.src = r.result;
+    };
+    r.readAsDataURL(f);
+  } else {
+    currentAttachedPhoto = null;
+    const r = new FileReader();
+    r.onload = () => {
+      const content = summarizeAttachedTextFile(f.name, r.result);
+      currentAttachedFile = { name: f.name, content };
+      document.getElementById('chatPhotoThumb').style.display = 'none';
+      document.getElementById('chatPhotoName').textContent = `📄 ${f.name}`;
       document.getElementById('chatPhotoPreviewWrap').classList.add('show'); e.target.value = '';
     };
-    img.src = r.result;
-  };
-  r.readAsDataURL(f);
+    r.readAsText(f);
+  }
 });
-document.getElementById('chatPhotoRemoveBtn').addEventListener('click', () => { currentAttachedPhoto = null; document.getElementById('chatPhotoPreviewWrap').classList.remove('show'); });
+document.getElementById('chatPhotoRemoveBtn').addEventListener('click', () => {
+  currentAttachedPhoto = null;
+  currentAttachedFile = null;
+  document.getElementById('chatPhotoThumb').style.display = 'block';
+  document.getElementById('chatPhotoPreviewWrap').classList.remove('show');
+});
 
 function autoResizeChatInput() { chatInput.style.height = 'auto'; chatInput.style.height = Math.min(chatInput.scrollHeight, 104) + 'px'; }
-async function processAiTurn(text, photoUrl) {
+async function processAiTurn(text, photoUrl, attachedFile = null) {
   showTypingIndicator();
-  if (!photoUrl && text) { const cmd = tryParseCommand(text); if (cmd) { hideTypingIndicator(); pushChatBubble('ai', cmd); return; } }
+  if (!photoUrl && !attachedFile && text) { const cmd = tryParseCommand(text); if (cmd) { hideTypingIndicator(); pushChatBubble('ai', cmd); return; } }
   if (aiSettings.online) {
-    try { const rep = await callOnlineAI(text, photoUrl); hideTypingIndicator(); pushChatBubble('ai', rep); }
+    try { const rep = await callOnlineAI(text, photoUrl, attachedFile); hideTypingIndicator(); pushChatBubble('ai', rep); }
     catch (err) { hideTypingIndicator(); pushChatBubble('ai', `${generateCoachReply(text)} (${err.message})`); }
   } else {
-    setTimeout(() => { hideTypingIndicator(); pushChatBubble('ai', photoUrl ? 'Foto diterima (Offline). Aktifkan mode Online di kanan atas untuk analisis AI Vision.' : generateCoachReply(text)); }, 320);
+    setTimeout(() => { hideTypingIndicator(); pushChatBubble('ai', (photoUrl || attachedFile) ? 'Lampiran diterima (Offline). Aktifkan mode Online di kanan atas untuk analisis AI Vision & File.' : generateCoachReply(text)); }, 320);
   }
 }
 async function sendChat() {
-  const text = chatInput.value.trim(), photo = currentAttachedPhoto; if (!text && !photo) return;
+  const text = chatInput.value.trim(), photo = currentAttachedPhoto, file = currentAttachedFile;
+  if (!text && !photo && !file) return;
   const photoUrl = photo ? photo.dataUrl : null;
-  currentAttachedPhoto = null; document.getElementById('chatPhotoPreviewWrap').classList.remove('show');
-  chatInput.value = ''; autoResizeChatInput(); pushChatBubble('user', text, photoUrl); await processAiTurn(text, photoUrl);
+  const displayMsg = file ? `${text ? text + '\n' : ''}📎 File: ${file.name}` : text;
+  currentAttachedPhoto = null; currentAttachedFile = null;
+  document.getElementById('chatPhotoThumb').style.display = 'block';
+  document.getElementById('chatPhotoPreviewWrap').classList.remove('show');
+  chatInput.value = ''; autoResizeChatInput(); pushChatBubble('user', displayMsg, photoUrl); await processAiTurn(text, photoUrl, file);
 }
 document.getElementById('chatSendBtn').addEventListener('click', sendChat);
 chatInput.addEventListener('input', autoResizeChatInput);

@@ -71,8 +71,8 @@ exports.handler = async function (event) {
     }
 
     const hasImage = messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c && c.type === 'image_url'));
-    if (hasImage && (!model || !model.includes('vision'))) {
-      model = 'llama-3.2-11b-vision-preview';
+    if (hasImage && (!model || (!model.includes('vision') && !model.includes('llama-4')))) {
+      model = 'meta-llama/llama-4-scout-17b-16e-instruct';
     }
 
     // Enrich with YouTube transcript/metadata if the latest user message includes a YouTube URL
@@ -97,7 +97,7 @@ exports.handler = async function (event) {
     }
 
     const apiKey = process.env.GROQ_API_KEY || body.apiKey;
-    const max_tokens = Math.min(4096, Math.max(800, Number(body.max_tokens) || 3200));
+    const max_tokens = Math.min(8192, Math.max(800, Number(body.max_tokens) || 4096));
     if (!apiKey) {
       return {
         statusCode: 400,
@@ -106,9 +106,9 @@ exports.handler = async function (event) {
       };
     }
 
-    const reqPayload = { model, messages, max_tokens, temperature: 0.55 };
+    const reqPayload = { model, messages, max_tokens, temperature: 0.45 };
     if (/gpt-oss/i.test(model)) {
-      reqPayload.reasoning_effort = 'low';
+      reqPayload.reasoning_effort = body.reasoning_effort || 'medium';
     }
 
     const res = await fetch(endpoint, {

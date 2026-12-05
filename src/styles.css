@@ -25,7 +25,7 @@
   --err: #fb7185;
 
   --font-sans: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-dot: 'DotGothic16', 'JetBrains Mono', monospace;
+  --font-dot: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
 
   --safe-top: max(env(safe-area-inset-top, 0px), var(--android-sat, 0px));
@@ -1476,34 +1476,36 @@ body.keyboard-open #chat.screen.active {
   contain-intrinsic-size: 140px;
 }
 
-/* Consistent Dot-Matrix System Across All Tabs (Readable Sizing + Clean Hierarchy) */
+/* Clean Athletic Typography System Across All Tabs */
 .eyebrow, .section-label, .vw-streak-lbl, .hero-run-tag, .gps-badge, .gps-source-tag,
 .rm-tile .rlbl, .input-box .ilbl, .mini-stat .mlbl, .pt-top, .set-row.head,
 .donut-sub, .wp-today-badge, .sched-cat, .cal-head .cm, .cal-dow, .dot-cal-dow,
 .mw-dow, .run-hero-time .tlbl, .rmb-zone, .rmb-target-box span, .settings-group-title,
 .split-row.head {
-  font-family: var(--font-dot) !important;
-  font-weight: 400;
-  letter-spacing: 0.07em;
+  font-family: var(--font-sans) !important;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
-.eyebrow, .section-label { font-size: 11.5px; }
-.mini-stat .mlbl, .rm-tile .rlbl, .input-box .ilbl, .set-row.head { font-size: 10.5px; }
+.eyebrow, .section-label { font-size: 11px; }
+.mini-stat .mlbl, .rm-tile .rlbl, .input-box .ilbl, .set-row.head { font-size: 10px; }
 
 .mileage-total b, .vw-streak-num, .bento-num, .ring-center .bignum, .ms-val {
-  font-family: var(--font-dot);
-  font-weight: 400;
-  letter-spacing: 0.03em;
+  font-family: var(--font-sans);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Active Run Mode Brief Card */
+/* Active Run Mode Brief Card (collapsed by default; tap active mode pill again to expand) */
 .run-mode-brief {
   background: linear-gradient(145deg, rgba(255, 85, 22, 0.1), var(--surface-2));
   border: 1px solid var(--border-orange);
   border-radius: 16px;
   padding: 11px 12px;
   margin-bottom: 11px;
-  display: flex;
+  display: none;
   flex-direction: column;
   gap: 6px;
 }

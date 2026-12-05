@@ -117,6 +117,26 @@ export async function clearNativeGpsSnapshot() {
   try { await VeloxGps.clearSnapshot(); } catch (_) {}
 }
 
+export async function warmUpNativeGps() {
+  if (!hasNativeBgGps()) return;
+  try { await VeloxGps.warmUpGps(); } catch (_) {}
+}
+
+export async function stopWarmUpNativeGps() {
+  if (!hasNativeBgGps()) return;
+  try { await VeloxGps.stopWarmUp(); } catch (_) {}
+}
+
+export async function requestBatteryOptExemption() {
+  if (!hasNativeBgGps()) return true;
+  try {
+    const res = await VeloxGps.requestBatteryOptimizationExemption();
+    return res ? !!res.ignoring : true;
+  } catch (_) {
+    return true;
+  }
+}
+
 export async function hapticTap(style = 'light') {
   if (!isNative()) return;
   try {

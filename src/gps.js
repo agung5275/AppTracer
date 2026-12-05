@@ -580,6 +580,9 @@ export class LiveGpsTracker {
     this.distanceKm = snap.distanceKm || 0;
     this.elevGain = snap.elevGain || 0;
     this.accuracy = snap.accuracy != null ? snap.accuracy : this.accuracy;
+    this.satUsed = snap.satUsed || 0;
+    this.satTotal = snap.satTotal || 0;
+    this.multiBand = !!snap.multiBand;
     this.currentSpeedKmh = snap.speedKmh || 0;
     this.currentPaceSec = this.currentSpeedKmh > 0.5 ? Math.round(3600 / this.currentSpeedKmh) : 0;
     this.elapsedBeforePause = snap.durationSec || 0;
@@ -602,7 +605,7 @@ export class LiveGpsTracker {
     this.bgSyncInterval = setInterval(async () => {
       const snap = await getNativeGpsSnapshot();
       if (snap && snap.active) this._applyBgSnapshot(snap);
-    }, 1000);
+    }, 500);
   }
 
   getElapsedSec() {
@@ -824,14 +827,14 @@ export class LiveGpsTracker {
 
       this.distanceKm += dKm;
       this.speedWindow.push({ ts: nowMs, m: dMeters });
-      while (this.speedWindow.length && nowMs - this.speedWindow[0].ts > 10000) this.speedWindow.shift();
+      while (this.speedWindow.length && nowMs - this.speedWindow[0].ts > 3000) this.speedWindow.shift();
       const winDist = this.speedWindow.reduce((a, b) => a + b.m, 0);
       const winSec = this.speedWindow.length >= 2
-        ? Math.max(1.5, (this.speedWindow[this.speedWindow.length - 1].ts - this.speedWindow[0].ts) / 1000)
+        ? Math.max(1.0, (this.speedWindow[this.speedWindow.length - 1].ts - this.speedWindow[0].ts) / 1000)
         : dtSec;
       const pathSpeed = ((winDist / 1000) / winSec) * 3600;
-      const targetSpeed = (dopplerMoving && acc <= 16) ? (pt.speed * 3.6 * 0.58 + pathSpeed * 0.42) : pathSpeed;
-      this.currentSpeedKmh = this.currentSpeedKmh > 0 ? (this.currentSpeedKmh * 0.4 + targetSpeed * 0.6) : targetSpeed;
+      const targetSpeed = (dopplerMoving && acc <= 16) ? (pt.speed * 3.6 * 0.75 + pathSpeed * 0.25) : pathSpeed;
+      this.currentSpeedKmh = this.currentSpeedKmh > 0 ? (this.currentSpeedKmh * 0.25 + targetSpeed * 0.75) : targetSpeed;
       this.currentPaceSec = this.currentSpeedKmh > 0.5 ? Math.round(3600 / this.currentSpeedKmh) : 0;
 
       if (pt.alt) {
@@ -880,6 +883,9 @@ export class LiveGpsTracker {
         distanceKm: this.distanceKm,
         elevGain: this.elevGain,
         accuracy: this.accuracy,
+        satUsed: this.satUsed || 0,
+        satTotal: this.satTotal || 0,
+        multiBand: !!this.multiBand,
         speedKmh: this.currentSpeedKmh,
         currentPaceSec: this.currentPaceSec,
         cadence: this.estimatedCadence(),
