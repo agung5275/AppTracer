@@ -1,6 +1,7 @@
 import { API_BASE, isNative, openOAuthUrl, closeExternalBrowser } from './native.js';
 
 const STRAVA_ENDPOINT = `${API_BASE}/.netlify/functions/strava`;
+const SYNC_ENDPOINT = `${API_BASE}/.netlify/functions/sync`;
 
 export function decodePolyline(encoded) {
   if (!encoded || typeof encoded !== 'string') return [];
@@ -218,4 +219,123 @@ export async function fetchStravaActivityDetail(activityId, stravaSettings, save
   const data = await res.json();
   if (!res.ok || data.errors) throw new Error((data && data.message) || 'Gagal memuat detail split Strava.');
   return data;
+}
+
+export async function fetchStravaAthleteProfile(stravaSettings, saveCb) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  const res = await fetch(STRAVA_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'athlete_profile', access_token: accessToken })
+  });
+  const data = await res.json();
+  if (!res.ok || data.errors) throw new Error((data && data.message) || 'Gagal memuat profil atlet Strava.');
+  return data;
+}
+
+export async function updateStravaAthleteWeight(weightKg, stravaSettings, saveCb) {
+  if (!weightKg || weightKg < 25 || weightKg > 250) return null;
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  const res = await fetch(STRAVA_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'update_athlete', access_token: accessToken, weight: weightKg })
+  });
+  return await res.json().catch(() => null);
+}
+
+export async function pullCloudSyncState(stravaSettings, saveCb) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  const res = await fetch(SYNC_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'pull', access_token: accessToken })
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) throw new Error((data && data.error) || 'Gagal menarik data sync dari server.');
+  return data;
+}
+
+export async function pushCloudSyncState(snapshot, stravaSettings, saveCb) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  const res = await fetch(SYNC_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'push', access_token: accessToken, snapshot })
+  });
+  const data = await res.json();
+  if (!res.ok || !data.ok) throw new Error((data && data.error) || 'Gagal menyimpan data sync ke server.');
+  return data;
+}
+
+export function mergeVeloxSnapshots(local, remote) {
+  if (!remote || typeof remote !== 'object') return local;
+  const preferRemote = (remote.syncedAt || remote.updatedAt || 0) >= (local.updatedAt || 0);
+
+  // Merge dailyLogs (tinggi badan, berat badan, tidur, skipping, treadmill, lari)
+  const mergedLogs = { ...(local.dailyLogs || {}) };
+  Object.entries(remote.dailyLogs || {}).forEach(([dk, rDay]) => {
+    const lDay = mergedLogs[dk];
+    if (!lDay) { mergedLogs[dk] = rDay; return; }
+    const lCardio = lDay.cardio || {};
+    const rCardio = rDay.cardio || {};
+    const mergeArr = (a, b) => {
+      const aa = Array.isArray(a) ? a : [];
+      const bb = Array.isArray(b) ? b : [];
+      return bb.length > aa.length ? bb : (aa.length > bb.length ? aa : (preferRemote ? bb : aa));
+    };
+    mergedLogs[dk] = {
+      cardio: {
+        skipping: mergeArr(lCardio.skipping, rCardio.skipping),
+        lari: mergeArr(lCardio.lari, rCardio.lari),
+        treadmill: mergeArr(lCardio.treadmill, rCardio.treadmill)
+      },
+      cardioSets: { ...(lDay.cardioSets || {}), ...(rDay.cardioSets || {}) },
+      sleep: preferRemote ? (rDay.sleep ?? lDay.sleep) : (lDay.sleep ?? rDay.sleep),
+      height: preferRemote ? (rDay.height ?? lDay.height) : (lDay.height ?? rDay.height),
+      weight: preferRemote ? (rDay.weight ?? lDay.weight) : (lDay.weight ?? rDay.weight)
+    };
+  });
+
+  // Merge workoutSessions (exercises & sets)
+  const mergedWorkouts = { ...(local.workoutSessions || {}) };
+  Object.entries(remote.workoutSessions || {}).forEach(([dk, rSess]) => {
+    const lSess = mergedWorkouts[dk];
+    if (!lSess) { mergedWorkouts[dk] = rSess; return; }
+    const lCount = (lSess.exercises || []).reduce((a, e) => a + (e.sets ? e.sets.length : 0), 0);
+    const rCount = (rSess.exercises || []).reduce((a, e) => a + (e.sets ? e.sets.length : 0), 0);
+    if (rCount > lCount || (rCount === lCount && preferRemote)) mergedWorkouts[dk] = rSess;
+  });
+
+  // Merge gpsSessions (deduplicate by stravaId or id)
+  const seenIds = new Set();
+  const seenStrava = new Set();
+  const mergedGps = [];
+  const pushGps = (list) => {
+    (list || []).forEach((g) => {
+      if (!g || !g.id) return;
+      if (g.stravaId && seenStrava.has(g.stravaId)) return;
+      if (seenIds.has(g.id)) return;
+      seenIds.add(g.id);
+      if (g.stravaId) seenStrava.add(g.stravaId);
+      mergedGps.push(g);
+    });
+  };
+  if (preferRemote) { pushGps(remote.gpsSessions); pushGps(local.gpsSessions); }
+  else { pushGps(local.gpsSessions); pushGps(remote.gpsSessions); }
+  mergedGps.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+
+  return {
+    dailyLogs: mergedLogs,
+    workoutSessions: mergedWorkouts,
+    exerciseHistory: { ...(local.exerciseHistory || {}), ...(remote.exerciseHistory || {}) },
+    exerciseTargets: { ...(local.exerciseTargets || {}), ...(remote.exerciseTargets || {}) },
+    cardioTargets: { ...(local.cardioTargets || {}), ...(remote.cardioTargets || {}) },
+    cardioSettings: { ...(local.cardioSettings || {}), ...(remote.cardioSettings || {}) },
+    appSettings: { ...(local.appSettings || {}), ...(remote.appSettings || {}) },
+    weekPlan: preferRemote && Array.isArray(remote.weekPlan) ? remote.weekPlan : local.weekPlan,
+    schedule: preferRemote && Array.isArray(remote.schedule) ? remote.schedule : local.schedule,
+    gpsSessions: mergedGps.slice(0, 250),
+    updatedAt: Math.max(local.updatedAt || 0, remote.syncedAt || remote.updatedAt || Date.now())
+  };
 }

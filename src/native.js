@@ -20,11 +20,34 @@ export function isNative() {
   return Capacitor.isNativePlatform();
 }
 
+export async function setNativeSystemTheme(isLight) {
+  if (!isNative()) return;
+  try {
+    await StatusBar.setStyle({ style: isLight ? Style.Light : Style.Dark });
+  } catch (_) {}
+  try {
+    if (window.VeloxInsets && typeof window.VeloxInsets.setLightBars === 'function') {
+      window.VeloxInsets.setLightBars(!!isLight);
+    }
+  } catch (_) {}
+}
+
 export async function initNativeShell(onDeepLink) {
   if (isNative()) {
     try {
+      if (window.VeloxInsets) {
+        const sat = Number(window.VeloxInsets.getTopDp() || 0);
+        const sab = Number(window.VeloxInsets.getBottomDp() || 0);
+        const ime = Number(window.VeloxInsets.getImeDp() || 0);
+        document.documentElement.style.setProperty('--android-sat', sat + 'px');
+        document.documentElement.style.setProperty('--android-sab', sab + 'px');
+        document.documentElement.style.setProperty('--android-ime', ime + 'px');
+        document.body.classList.toggle('keyboard-open', ime > 0);
+      }
+    } catch (_) {}
+    try {
+      await StatusBar.setOverlaysWebView({ overlay: true });
       await StatusBar.setStyle({ style: Style.Dark });
-      await StatusBar.setBackgroundColor({ color: '#09090B' });
     } catch (_) {}
     try { await SplashScreen.hide(); } catch (_) {}
     try {

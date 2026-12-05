@@ -97,7 +97,7 @@ exports.handler = async function (event) {
     }
 
     const apiKey = process.env.GROQ_API_KEY || body.apiKey;
-    const max_tokens = body.max_tokens || (hasImage ? 1000 : 1200);
+    const max_tokens = Math.min(4096, Math.max(800, Number(body.max_tokens) || 3200));
     if (!apiKey) {
       return {
         statusCode: 400,
@@ -106,13 +106,18 @@ exports.handler = async function (event) {
       };
     }
 
+    const reqPayload = { model, messages, max_tokens, temperature: 0.55 };
+    if (/gpt-oss/i.test(model)) {
+      reqPayload.reasoning_effort = 'low';
+    }
+
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + apiKey
       },
-      body: JSON.stringify({ model, messages, max_tokens, temperature: 0.55 })
+      body: JSON.stringify(reqPayload)
     });
 
     const data = await res.json();

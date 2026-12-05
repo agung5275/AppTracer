@@ -26,6 +26,7 @@
     "@fontsource/dotgothic16": "^5.2.0",
     "@fontsource/jetbrains-mono": "^5.2.0",
     "@fontsource/space-grotesk": "^5.2.0",
+    "@netlify/blobs": "^11.1.12",
     "@phosphor-icons/web": "^2.1.2",
     "leaflet": "^1.9.4"
   },

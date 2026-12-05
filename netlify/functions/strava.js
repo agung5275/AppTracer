@@ -34,7 +34,7 @@ exports.handler = async function (event) {
         authUrl.searchParams.set('response_type', 'code');
         authUrl.searchParams.set('redirect_uri', callbackUrl);
         authUrl.searchParams.set('approval_prompt', 'auto');
-        authUrl.searchParams.set('scope', 'read,activity:read_all,activity:write');
+        authUrl.searchParams.set('scope', 'read,profile:read_all,profile:write,activity:read_all,activity:write');
         authUrl.searchParams.set('state', state);
         return { statusCode: 302, headers: { Location: authUrl.toString() } };
       }
@@ -75,7 +75,8 @@ exports.handler = async function (event) {
                 id: tokenData.athlete.id,
                 firstname: tokenData.athlete.firstname,
                 lastname: tokenData.athlete.lastname,
-                profile: tokenData.athlete.profile
+                profile: tokenData.athlete.profile,
+                weight: tokenData.athlete.weight || null
               } : null
             }));
             return {
@@ -200,6 +201,31 @@ exports.handler = async function (event) {
           return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'access_token dan activity_id wajib ada.' }) };
         }
         const res = await fetch(`https://www.strava.com/api/v3/activities/${encodeURIComponent(activity_id)}`, {
+          headers: { Authorization: `Bearer ${access_token}` }
+        });
+        const data = await res.json();
+        return { statusCode: res.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
+      }
+
+      if (action === 'athlete_profile') {
+        const { access_token } = body;
+        if (!access_token) {
+          return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'access_token wajib ada.' }) };
+        }
+        const res = await fetch('https://www.strava.com/api/v3/athlete', {
+          headers: { Authorization: `Bearer ${access_token}` }
+        });
+        const data = await res.json();
+        return { statusCode: res.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
+      }
+
+      if (action === 'update_athlete') {
+        const { access_token, weight } = body;
+        if (!access_token || !weight) {
+          return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'access_token dan weight wajib ada.' }) };
+        }
+        const res = await fetch(`https://www.strava.com/api/v3/athlete?weight=${encodeURIComponent(weight)}`, {
+          method: 'PUT',
           headers: { Authorization: `Bearer ${access_token}` }
         });
         const data = await res.json();

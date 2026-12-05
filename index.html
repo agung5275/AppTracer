@@ -21,7 +21,10 @@
           <h1 id="homeGreeting">Siap Latihan</h1>
         </div>
         <div class="head-actions">
-          <button class="head-pill-btn" id="stravaHeaderBtn" title="Koneksi Strava & Smartwatch">
+          <button class="icon-btn-round" id="themeToggleBtn" title="Ganti Tema Gelap / Terang">
+            <i class="ph-bold ph-sun"></i>
+          </button>
+          <button class="head-pill-btn" id="stravaHeaderBtn" title="Koneksi Strava &amp; Smartwatch">
             <span class="status-dot"></span>
             <i class="ph-bold ph-lightning"></i>
             <span id="stravaHeaderLbl">Strava</span>
@@ -34,8 +37,26 @@
 
       <div class="home-tablet-grid">
         <div class="stack">
-          <!-- Weekly Ring Selector + 3-KPI Telemetry -->
-          <div class="week-ring-card">
+          <!-- Unified Weekly Streak + Day Ring Selector + 3-KPI Telemetry -->
+          <div class="week-streak-card">
+            <div class="ws-head">
+              <div class="vw-streak-wrap">
+                <div class="vw-flame"><i class="ph-fill ph-flame"></i></div>
+                <div style="min-width:0;">
+                  <div class="ws-streak-top">
+                    <span class="vw-streak-lbl">STREAK</span>
+                    <span class="ws-streak-pct mono" id="homeWidgetPct">0%</span>
+                  </div>
+                  <div class="vw-streak-num" id="homeWidgetStreak">0 MINGGU</div>
+                  <div class="ws-streak-sub" id="homeWidgetToday">0/2 sesi minggu ini · 0.00 km hari ini</div>
+                </div>
+              </div>
+              <button class="mini-pill-btn ws-lock-btn" id="homeLockWidgetToggle" title="Tampilkan di Lock Screen">
+                <i class="ph-bold ph-device-mobile"></i>
+                <span id="homeLockWidgetLbl">Lock: OFF</span>
+              </button>
+            </div>
+            <div class="vw-bar-track ws-bar-track"><div class="vw-bar-fill" id="homeWidgetBar" style="width:0%"></div></div>
             <div class="week-ring-days" id="mibroWeekDays"></div>
             <div class="kpi-strip-3">
               <div class="kpi-strip-item">
@@ -56,9 +77,9 @@
           <!-- Prominent Running Mileage Chart (Mingguan / Bulanan / Tahunan) -->
           <div class="mileage-card" id="mileageCard">
             <div class="mileage-head">
-              <div>
+              <div class="mileage-title-wrap">
                 <div class="eyebrow" style="margin-bottom:2px;">RUNNING MILEAGE</div>
-                <div style="font-size:13px; font-weight:700;" id="mileageTitle">Total Lari Minggu Ini</div>
+                <div class="mileage-title" id="mileageTitle">Mileage Lari · Minggu Ini</div>
               </div>
               <div class="mileage-switch" id="mileagePeriodSwitch">
                 <button class="mileage-tab active" data-period="week">Mingguan</button>
@@ -72,7 +93,9 @@
             </div>
             <div class="mileage-bars" id="mileageBars"></div>
           </div>
+        </div>
 
+        <div class="stack">
           <!-- Featured Running & Outdoor Card -->
           <div class="hero-run-card">
             <div class="hero-run-top">
@@ -89,34 +112,6 @@
               <i class="ph-fill ph-navigation-arrow" style="color:var(--orange);"></i>
               Buka Tab Lari &amp; Mulai Tracking
             </button>
-          </div>
-        </div>
-
-        <div class="stack">
-          <!-- Home / Lock Screen Widget Preview Card (Weekly Streak) -->
-          <div class="velox-widget-card">
-            <div class="vw-head">
-              <div class="vw-streak-wrap">
-                <div class="vw-flame"><i class="ph-fill ph-flame"></i></div>
-                <div>
-                  <div class="vw-streak-lbl">STREAK MINGGUAN</div>
-                  <div class="vw-streak-num" id="homeWidgetStreak">0 MINGGU</div>
-                </div>
-              </div>
-              <button class="mini-pill-btn" id="homeLockWidgetToggle" title="Tampilkan di Lock Screen">
-                <i class="ph-bold ph-device-mobile"></i>
-                <span id="homeLockWidgetLbl">Lock Card: OFF</span>
-              </button>
-            </div>
-            <div class="vw-days" id="homeWidgetDays"></div>
-            <div class="vw-foot-row">
-              <span style="font-size:12px; color:var(--text-2);" id="homeWidgetToday">0.00 km · 0 set hari ini</span>
-              <span class="mono" style="font-size:12px; font-weight:700; color:var(--orange-hi);" id="homeWidgetPct">0%</span>
-            </div>
-            <div class="vw-bar-track"><div class="vw-bar-fill" id="homeWidgetBar" style="width:0%"></div></div>
-            <div style="font-size:10.5px; color:var(--text-3); margin-top:8px;">
-              Tahan layar utama HP Android → <b>Widgets → Velox</b> (tersedia 3 ukuran: Streak 4×2, Compact 2×1, &amp; Lari 4×1).
-            </div>
           </div>
 
           <!-- Priority Bento (Latihan & Agenda Terdekat) -->
@@ -234,6 +229,26 @@
             <button class="run-type-pill" data-runtype="Long Run"><i class="ph-bold ph-road-horizon"></i> Long Run</button>
             <button class="run-type-pill" data-runtype="Recovery"><i class="ph-bold ph-leaf"></i> Recovery</button>
             <button class="run-type-pill" data-runtype="Race"><i class="ph-bold ph-trophy"></i> Race</button>
+          </div>
+
+          <!-- Active Run Mode Target & Guidance Brief -->
+          <div class="run-mode-brief" id="runModeBriefCard">
+            <div class="rmb-top">
+              <div>
+                <div class="rmb-zone" id="rmbZone">Z2 · AEROBIC BASE</div>
+                <div class="rmb-goal" id="rmbGoal">Bangun Kapasitas Aerobik &amp; Efisiensi Lemak</div>
+              </div>
+              <div class="rmb-target-box">
+                <span>TARGET</span>
+                <input type="number" id="rmbTargetKmInput" min="0.5" max="100" step="0.5" value="5">
+                <span>KM</span>
+              </div>
+            </div>
+            <div class="rmb-meta">
+              <span><i class="ph-bold ph-gauge"></i> Pace: <b id="rmbPaceRange">6'20" – 7'20"/km</b></span>
+              <span class="rmb-coach-pill" id="runPaceCoachBadge">Siap Lari</span>
+            </div>
+            <div class="rmb-desc" id="rmbDesc">Pace santai terkontrol (masih bisa bicara kalimat penuh).</div>
           </div>
 
           <!-- Optional Quick Manual Run Box -->
@@ -788,6 +803,23 @@
       <button class="btn btn-orange" id="stravaConnectBtn"><i class="ph-bold ph-link"></i> Sambungkan Strava Sekarang</button>
       <button class="btn btn-outline" id="stravaSyncNowBtn" style="display:none;"><i class="ph-bold ph-arrows-clockwise"></i> Sync Aktivitas Terbaru Strava</button>
       <button class="btn btn-bone" id="stravaImportAllBtn" style="display:none;"><i class="ph-bold ph-clock-counter-clockwise"></i> Import Semua Riwayat Lama Strava</button>
+
+      <div class="card card-tight" id="stravaBridgeBox" style="background:var(--surface-2); border-color:var(--border-orange);">
+        <div class="eyebrow" style="margin-bottom:4px;">SYNC ANTAR DEVICE (HP 1 ↔ HP 2)</div>
+        <div style="font-size:11.5px; color:var(--text-2); line-height:1.45; margin-bottom:10px;" id="stravaBridgeSub">
+          Samakan latihan beban, tinggi &amp; berat badan, tidur, skipping, dan jadwal di 2 HP memakai akun Strava yang sama.
+        </div>
+        <div class="toggle-row" id="rowStravaCloudAuto" style="margin-bottom:9px; padding:9px 11px;">
+          <span style="font-size:12px;">Auto-sync antar HP lewat akun Strava</span>
+          <div class="switch" data-switch="stravaCloudAuto"></div>
+        </div>
+        <button class="btn btn-orange" id="stravaCloudSyncBtn" style="display:none; padding:10px; margin-bottom:8px;"><i class="ph-bold ph-cloud-arrow-up"></i> Sync Semua Data Sekarang</button>
+        <div style="display:flex; gap:7px;">
+          <button class="btn btn-outline" id="syncCodeCopyBtn" style="flex:1; padding:8px 10px; font-size:12px;"><i class="ph-bold ph-copy"></i> Salin Kode Sync</button>
+          <button class="btn btn-outline" id="syncCodePasteBtn" style="flex:1; padding:8px 10px; font-size:12px;"><i class="ph-bold ph-clipboard-text"></i> Tempel Kode Sync</button>
+        </div>
+      </div>
+
       <button class="danger-link" id="stravaDisconnectBtn" style="display:none; padding:5px;">Putuskan koneksi Strava</button>
     </div>
   </div>
@@ -806,8 +838,13 @@
     </div>
 
     <div class="stack">
+      <div class="seg full" id="rdViewSwitch">
+        <button class="on" data-rdview="2d"><i class="ph-bold ph-map-trifold"></i> Peta 2D</button>
+        <button data-rdview="3d"><i class="ph-bold ph-cube"></i> Mockup 3D</button>
+      </div>
       <div class="detail-map-box">
         <div id="detailMapContainer"></div>
+        <div id="detail3DContainer" style="display:none; width:100%; height:100%; position:relative;"></div>
       </div>
 
       <div class="run-hero-readout" style="padding-top:6px;">
@@ -866,13 +903,19 @@
 
     <div class="share-tpl-pills" id="shareTplPills">
       <button class="share-tpl-btn active" data-tpl="solar">Solar Flare</button>
-      <button class="share-tpl-btn" data-tpl="photo">Foto + Telemetry</button>
-      <button class="share-tpl-btn" data-tpl="editorial">Editorial Hatch</button>
+      <button class="share-tpl-btn" data-tpl="mockup3d">Mockup 3D</button>
+      <button class="share-tpl-btn" data-tpl="editorial">Editorial</button>
+      <button class="share-tpl-btn" data-tpl="hud">Cyber HUD</button>
+      <button class="share-tpl-btn" data-tpl="minimal">Minimal</button>
+      <button class="share-tpl-btn" data-tpl="photo">Foto + Data</button>
     </div>
 
     <div id="sharePhotoPickWrap" style="display:none; margin-bottom:10px;">
       <input type="file" id="sharePhotoInput" accept="image/*" style="display:none;">
-      <button class="btn btn-outline" id="sharePhotoPickBtn" style="padding:9px;"><i class="ph-bold ph-camera"></i> Pilih Foto Latar Sendiri</button>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-outline" id="sharePhotoPickBtn" style="flex:1; padding:9px;"><i class="ph-bold ph-camera"></i> Pilih Foto Latar</button>
+        <button class="btn btn-outline" id="sharePhotoClearBtn" style="display:none; width:auto; padding:9px 14px; border-color:rgba(251,113,133,0.45); color:var(--err);"><i class="ph-bold ph-trash"></i> Hapus Foto</button>
+      </div>
     </div>
 
     <div class="share-preview-box">
@@ -895,6 +938,20 @@
         <h2 style="font-size:19px; font-weight:700;">Pengaturan</h2>
       </div>
       <button class="icon-btn-round" id="settingsClose">×</button>
+    </div>
+
+    <div class="settings-group">
+      <div class="settings-group-title">Tampilan &amp; Tema</div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Mode Tampilan</div>
+          <div class="settings-row-sub">Pilih Dark Obsidian atau Mode Terang (Putih)</div>
+        </div>
+        <select class="settings-select" id="setThemeMode">
+          <option value="dark">Gelap (Dark)</option>
+          <option value="light">Terang (Putih)</option>
+        </select>
+      </div>
     </div>
 
     <div class="settings-group">
@@ -923,8 +980,8 @@
       </div>
       <div class="settings-row">
         <div>
-          <div class="settings-row-title">Lock Screen Widget Card</div>
-          <div class="settings-row-sub">Tampilkan notifikasi status di layar kunci Android</div>
+          <div class="settings-row-title">Lock Screen &amp; Home Widgets</div>
+          <div class="settings-row-sub">Status layar kunci + 3 widget Android (Streak 4×2, Compact 2×1, Lari 4×1)</div>
         </div>
         <button class="mini-pill-btn" id="setLockWidgetBtn">OFF</button>
       </div>
@@ -946,6 +1003,7 @@
         </div>
         <select class="settings-select" id="setAiModel">
           <option value="llama-3.3-70b-versatile">Llama 3.3 70B (Pro)</option>
+          <option value="openai/gpt-oss-120b">GPT-OSS 120B (Reasoning)</option>
           <option value="llama-3.1-8b-instant">Llama 3.1 8B (Cepat)</option>
         </select>
       </div>

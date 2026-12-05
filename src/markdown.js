@@ -8,10 +8,12 @@ function escapeHtml(str) {
 }
 
 function renderInline(text) {
-  let out = escapeHtml(text);
+  const BR_TOKEN = '\u0000BR\u0000';
+  let out = escapeHtml(String(text || '').replace(/<br\s*\/?>/gi, BR_TOKEN));
   out = out.replace(/`([^`]+)`/g, '<code class="md-code">$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  out = out.replace(new RegExp(BR_TOKEN, 'g'), '<br>');
   return out;
 }
 
@@ -25,9 +27,6 @@ export function renderMarkdown(raw) {
     mdPart = raw.slice(0, acrIdx);
     tailHtml = raw.slice(acrIdx);
   }
-
-  // If string already contains legacy <br> tags without markdown tables, normalize breaks
-  mdPart = mdPart.replace(/<br\s*\/?>/gi, '\n');
 
   const lines = mdPart.split('\n');
   let html = '';
@@ -50,8 +49,22 @@ export function renderMarkdown(raw) {
       continue;
     }
 
+    // Horizontal rule
+    if (/^\s*[-*_]{3,}\s*$/.test(line)) {
+      html += '<hr class="md-hr">';
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (/^\s*>\s+/.test(line)) {
+      html += `<div class="md-quote">${renderInline(line.replace(/^\s*>\s+/, ''))}</div>`;
+      i++;
+      continue;
+    }
+
     // Headings
-    const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       html += `<div class="md-h">${renderInline(hMatch[2])}</div>`;
       i++;

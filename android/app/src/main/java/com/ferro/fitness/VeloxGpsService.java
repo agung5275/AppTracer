@@ -19,10 +19,21 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
+import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
+
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.Granularity;
+import com.google.android.gms.location.LocationCallback;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.util.ArrayDeque;
 
 public class VeloxGpsService extends Service implements LocationListener {
 
@@ -35,7 +46,11 @@ public class VeloxGpsService extends Service implements LocationListener {
     private static final String CHANNEL_ID = "velox_gps_channel";
     private static final int NOTIF_ID = 8821;
 
+    private FusedLocationProviderClient fusedClient;
+    private LocationCallback fusedCallback;
     private LocationManager locationManager;
+    private boolean usingFused = false;
+
     private PowerManager.WakeLock wakeLock;
     private Handler tickerHandler;
     private Runnable tickerRunnable;
@@ -50,10 +65,19 @@ public class VeloxGpsService extends Service implements LocationListener {
 
     private double distanceKm = 0;
     private double elevGain = 0;
+    private Double smoothedAlt = null;
     private float lastAccuracy = 99f;
     private double currentSpeedKmh = 0;
 
-    private Location lastValidLoc = null;
+    // 2D Accuracy-Adaptive Kalman Filter state
+    private double kalmanLat = 0;
+    private double kalmanLng = 0;
+    private double kalmanVariance = -1;
+    private long kalmanLastMs = 0;
+
+    private Location lastFilteredLoc = null;
+    private long lastMotionMs = 0;
+    private final ArrayDeque<double[]> speedWindow = new ArrayDeque<>(); // [tsMs, distMeters]
     private final JSONArray pointsArr = new JSONArray();
     private final JSONArray splitsArr = new JSONArray();
     private int nextSplitKm = 1;
@@ -63,8 +87,17 @@ public class VeloxGpsService extends Service implements LocationListener {
     @Override
     public void onCreate() {
         super.onCreate();
+        fusedClient = LocationServices.getFusedLocationProviderClient(this);
         locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
         tickerHandler = new Handler(Looper.getMainLooper());
+        fusedCallback = new LocationCallback() {
+            @Override
+            public void onLocationResult(@NonNull LocationResult result) {
+                for (Location loc : result.getLocations()) {
+                    handleIncomingLocation(loc);
+                }
+            }
+        };
         createChannel();
     }
 
@@ -96,8 +129,13 @@ public class VeloxGpsService extends Service implements LocationListener {
         resumedAt = startedAt;
         distanceKm = 0;
         elevGain = 0;
+        smoothedAlt = null;
         currentSpeedKmh = 0;
-        lastValidLoc = null;
+        kalmanVariance = -1;
+        kalmanLastMs = 0;
+        lastFilteredLoc = null;
+        lastMotionMs = startedAt;
+        speedWindow.clear();
         nextSplitKm = 1;
         lastSplitElapsedMs = 0;
         lastSplitAlt = null;
@@ -115,6 +153,8 @@ public class VeloxGpsService extends Service implements LocationListener {
         if (!isRunning || isPaused) return;
         elapsedMsBeforePause = getElapsedMs();
         isPaused = true;
+        currentSpeedKmh = 0;
+        speedWindow.clear();
         removeLocationUpdates();
         updateNotification();
         persistSnapshot(true);
@@ -124,6 +164,9 @@ public class VeloxGpsService extends Service implements LocationListener {
         if (!isRunning || !isPaused) return;
         isPaused = false;
         resumedAt = System.currentTimeMillis();
+        kalmanVariance = -1; // Re-anchor cleanly without straight jump across pause
+        lastFilteredLoc = null;
+        speedWindow.clear();
         requestLocationUpdates();
         updateNotification();
         persistSnapshot(true);
@@ -145,18 +188,33 @@ public class VeloxGpsService extends Service implements LocationListener {
 
     @SuppressLint("MissingPermission")
     private void requestLocationUpdates() {
+        try {
+            LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+                .setMinUpdateIntervalMillis(500L)
+                .setMaxUpdateDelayMillis(0L)
+                .setMinUpdateDistanceMeters(0f)
+                .setGranularity(Granularity.GRANULARITY_FINE)
+                .setWaitForAccurateLocation(false)
+                .build();
+            fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper());
+            usingFused = true;
+            return;
+        } catch (Exception ignored) {
+            usingFused = false;
+        }
+        // Fallback to pure GPS_PROVIDER only (never mix NETWORK_PROVIDER cell/Wi-Fi jumps)
         if (locationManager == null) return;
         try {
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1.5f, this, Looper.getMainLooper());
-            }
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, this, Looper.getMainLooper());
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
             }
         } catch (SecurityException ignored) {}
     }
 
     private void removeLocationUpdates() {
+        if (usingFused && fusedClient != null) {
+            try { fusedClient.removeLocationUpdates(fusedCallback); } catch (Exception ignored) {}
+        }
         if (locationManager != null) {
             try { locationManager.removeUpdates(this); } catch (Exception ignored) {}
         }
@@ -168,6 +226,9 @@ public class VeloxGpsService extends Service implements LocationListener {
             @Override
             public void run() {
                 if (isRunning && !isPaused) {
+                    if (System.currentTimeMillis() - lastMotionMs > 4500L) {
+                        currentSpeedKmh = 0;
+                    }
                     updateNotification();
                     persistSnapshot(true);
                 }
@@ -190,37 +251,127 @@ public class VeloxGpsService extends Service implements LocationListener {
     }
 
     @Override
-    public void onLocationChanged(Location loc) {
+    public void onLocationChanged(@NonNull Location loc) {
+        handleIncomingLocation(loc);
+    }
+
+    private double maxSportSpeedKmh() {
+        if ("Ride".equals(sport)) return 75.0;
+        if ("Walk".equals(sport)) return 16.0;
+        return 36.0;
+    }
+
+    private double processQStdDev() {
+        if ("Ride".equals(sport)) return 7.5;
+        if ("Walk".equals(sport)) return 1.8;
+        return 4.2;
+    }
+
+    private void handleIncomingLocation(Location loc) {
         if (!isRunning || isPaused || loc == null) return;
-        float acc = loc.hasAccuracy() ? loc.getAccuracy() : 99f;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && loc.isMock()) return;
+
+        float acc = loc.hasAccuracy() ? Math.max(2.5f, loc.getAccuracy()) : 99f;
         lastAccuracy = acc;
+        long nowMs = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
 
-        // Reject noisy cell/low-accuracy points when GPS is already locked
-        if (pointsArr.length() > 0 && acc > 28f) return;
-        if (pointsArr.length() == 0 && acc > 45f) return;
+        // Reject degraded cell/poor fixes once locked, unless stale > 12s
+        long sinceLastMs = kalmanLastMs > 0 ? Math.max(0, nowMs - kalmanLastMs) : 0;
+        if (pointsArr.length() > 0 && acc > (sinceLastMs > 12000L ? 34f : 24f)) {
+            persistSnapshot(true);
+            return;
+        }
+        if (pointsArr.length() == 0 && acc > 42f) {
+            persistSnapshot(true);
+            return;
+        }
 
-        if (lastValidLoc != null) {
-            double dMeters = lastValidLoc.distanceTo(loc);
-            double dtSec = Math.max(0.5, (loc.getTime() - lastValidLoc.getTime()) / 1000.0);
+        // Outlier jump rejection before feeding Kalman filter
+        if (lastFilteredLoc != null) {
+            float[] rawDistArr = new float[1];
+            Location.distanceBetween(lastFilteredLoc.getLatitude(), lastFilteredLoc.getLongitude(), loc.getLatitude(), loc.getLongitude(), rawDistArr);
+            double rawDt = Math.max(0.5, (nowMs - kalmanLastMs) / 1000.0);
+            double rawSpeedKmh = (rawDistArr[0] / rawDt) * 3.6;
+            if (rawSpeedKmh > maxSportSpeedKmh() * 1.25 || (rawDistArr[0] > 45.0 && acc > 16f)) {
+                return;
+            }
+        }
+
+        // 2D Accuracy-Adaptive Kalman Filter
+        if (kalmanVariance < 0) {
+            kalmanLat = loc.getLatitude();
+            kalmanLng = loc.getLongitude();
+            kalmanVariance = acc * acc;
+            kalmanLastMs = nowMs;
+        } else {
+            double dtSec = Math.max(0.2, (nowMs - kalmanLastMs) / 1000.0);
+            double q = processQStdDev();
+            kalmanVariance += dtSec * q * q;
+            double k = kalmanVariance / (kalmanVariance + acc * acc);
+            kalmanLat += k * (loc.getLatitude() - kalmanLat);
+            kalmanLng += k * (loc.getLongitude() - kalmanLng);
+            kalmanVariance = (1.0 - k) * kalmanVariance;
+            kalmanLastMs = nowMs;
+        }
+
+        Location filtered = new Location(loc);
+        filtered.setLatitude(kalmanLat);
+        filtered.setLongitude(kalmanLng);
+
+        boolean dopplerMoving = loc.hasSpeed() && loc.getSpeed() >= 0.45f;
+        boolean dopplerStationary = loc.hasSpeed() && loc.getSpeed() < 0.35f && acc <= 18f;
+
+        if (lastFilteredLoc != null) {
+            double dMeters = lastFilteredLoc.distanceTo(filtered);
+            double dtSec = Math.max(0.5, (nowMs - lastFilteredLoc.getTime()) / 1000.0);
             double instSpeedKmh = (dMeters / dtSec) * 3.6;
 
-            // Filter stationary GPS jitter (< 2.0m) or unrealistic spikes (> 55 km/h)
-            if (dMeters < 2.0 || instSpeedKmh > 55.0) return;
+            // Stationary / micro-drift gate: ignore GNSS wander when standing still
+            double minStepMeters = dopplerStationary ? Math.max(3.0, acc * 0.45) : 1.15;
+            if (dMeters < minStepMeters || instSpeedKmh > maxSportSpeedKmh()) {
+                if (dopplerStationary) currentSpeedKmh = 0;
+                persistSnapshot(true);
+                return;
+            }
 
+            lastMotionMs = System.currentTimeMillis();
             double dKm = dMeters / 1000.0;
             distanceKm += dKm;
-            double gpsSpeed = loc.hasSpeed() && loc.getSpeed() > 0.3 ? loc.getSpeed() * 3.6 : instSpeedKmh;
-            currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * 0.55 + gpsSpeed * 0.45) : gpsSpeed;
 
-            if (loc.hasAltitude() && lastValidLoc.hasAltitude()) {
-                double dAlt = loc.getAltitude() - lastValidLoc.getAltitude();
-                if (dAlt > 0.6 && dAlt < 18.0) elevGain += dAlt;
+            // 10-second rolling path speed + Doppler velocity fusion
+            long sysNow = System.currentTimeMillis();
+            speedWindow.addLast(new double[]{ sysNow, dMeters });
+            while (!speedWindow.isEmpty() && sysNow - speedWindow.peekFirst()[0] > 10000L) {
+                speedWindow.removeFirst();
+            }
+            double winDist = 0;
+            for (double[] item : speedWindow) winDist += item[1];
+            double winSec = speedWindow.size() >= 2
+                ? Math.max(1.5, (speedWindow.peekLast()[0] - speedWindow.peekFirst()[0]) / 1000.0)
+                : dtSec;
+            double pathSpeedKmh = (winDist / winSec) * 3.6;
+            double dopplerKmh = dopplerMoving ? loc.getSpeed() * 3.6 : pathSpeedKmh;
+            double targetSpeed = (dopplerMoving && acc <= 16f)
+                ? (dopplerKmh * 0.58 + pathSpeedKmh * 0.42)
+                : pathSpeedKmh;
+            currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * 0.4 + targetSpeed * 0.6) : targetSpeed;
+
+            // EMA elevation smoothing with 1.5m hysteresis
+            if (loc.hasAltitude()) {
+                double rawAlt = loc.getAltitude();
+                if (smoothedAlt == null) smoothedAlt = rawAlt;
+                else {
+                    double prevAlt = smoothedAlt;
+                    smoothedAlt = prevAlt * 0.75 + rawAlt * 0.25;
+                    double delta = smoothedAlt - prevAlt;
+                    if (delta > 0.35 && delta < 12.0) elevGain += delta;
+                }
             }
 
             if (distanceKm >= nextSplitKm) {
                 long nowElapsed = getElapsedMs();
                 long splitMs = Math.max(1000L, nowElapsed - lastSplitElapsedMs);
-                double elevDelta = (lastSplitAlt != null && loc.hasAltitude()) ? (loc.getAltitude() - lastSplitAlt) : 0;
+                double elevDelta = (lastSplitAlt != null && smoothedAlt != null) ? (smoothedAlt - lastSplitAlt) : 0;
                 try {
                     JSONObject sp = new JSONObject();
                     sp.put("km", nextSplitKm);
@@ -231,19 +382,25 @@ public class VeloxGpsService extends Service implements LocationListener {
                 } catch (Exception ignored) {}
                 nextSplitKm++;
                 lastSplitElapsedMs = nowElapsed;
-                lastSplitAlt = loc.hasAltitude() ? loc.getAltitude() : null;
+                lastSplitAlt = smoothedAlt;
             }
         } else {
-            lastSplitAlt = loc.hasAltitude() ? loc.getAltitude() : null;
+            lastMotionMs = System.currentTimeMillis();
+            if (loc.hasAltitude()) {
+                smoothedAlt = loc.getAltitude();
+                lastSplitAlt = smoothedAlt;
+            }
         }
 
-        lastValidLoc = loc;
+        filtered.setTime(nowMs);
+        lastFilteredLoc = filtered;
         try {
             JSONObject pt = new JSONObject();
-            pt.put("lat", loc.getLatitude());
-            pt.put("lng", loc.getLongitude());
-            pt.put("alt", loc.hasAltitude() ? loc.getAltitude() : 0);
-            pt.put("acc", acc);
+            pt.put("lat", kalmanLat);
+            pt.put("lng", kalmanLng);
+            pt.put("alt", smoothedAlt != null ? Math.round(smoothedAlt * 10.0) / 10.0 : 0);
+            pt.put("acc", Math.round(acc));
+            pt.put("spd", Math.round(currentSpeedKmh * 10.0) / 10.0);
             pt.put("ts", System.currentTimeMillis());
             pointsArr.put(pt);
         } catch (Exception ignored) {}
@@ -254,9 +411,9 @@ public class VeloxGpsService extends Service implements LocationListener {
     @Override
     public void onStatusChanged(String provider, int status, Bundle extras) {}
     @Override
-    public void onProviderEnabled(String provider) {}
+    public void onProviderEnabled(@NonNull String provider) {}
     @Override
-    public void onProviderDisabled(String provider) {}
+    public void onProviderDisabled(@NonNull String provider) {}
 
     private void persistSnapshot(boolean active) {
         try {
