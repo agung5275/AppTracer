@@ -1,5 +1,5 @@
 // Netlify Function: Cross-Device Velox Cloud Sync keyed by verified Strava Athlete ID
-const { getStore } = require('@netlify/blobs');
+const { connectLambda, getStore } = require('@netlify/blobs');
 
 exports.handler = async function (event) {
   const corsHeaders = {
@@ -31,6 +31,7 @@ exports.handler = async function (event) {
       return { statusCode: 401, headers: corsHeaders, body: JSON.stringify({ error: 'Gagal membaca ID atlet Strava.' }) };
     }
 
+    try { connectLambda(event); } catch (_) {}
     const store = getStore('velox-sync-v1');
     const key = `athlete_${athlete.id}`;
 

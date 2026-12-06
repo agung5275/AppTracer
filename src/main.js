@@ -865,7 +865,17 @@ document.getElementById('copyCallbackDomainBtn').addEventListener('click', () =>
   showToast('✓ Domain ferro-pwa.netlify.app disalin');
 });
 document.getElementById('rowStravaAutoUpload').addEventListener('click', () => { stravaSettings.autoUpload = !stravaSettings.autoUpload; saveState(); updateStravaUIStatus(); });
-document.getElementById('rowStravaCloudAuto').addEventListener('click', () => { stravaSettings.autoCloudSync = !(stravaSettings.autoCloudSync !== false); saveState(); updateStravaUIStatus(); });
+document.getElementById('rowStravaCloudAuto').addEventListener('click', () => {
+  stravaSettings.autoCloudSync = !(stravaSettings.autoCloudSync !== false);
+  saveState();
+  updateStravaUIStatus();
+  if (stravaSettings.autoCloudSync) {
+    showToast(stravaSettings.accessToken ? 'Auto-sync aktif — menyinkronkan…' : 'Auto-sync aktif (hubungkan Strava agar berjalan otomatis)');
+    if (stravaSettings.accessToken) handleCloudSyncBridge(false);
+  } else {
+    showToast('Auto-sync antar HP dimatikan');
+  }
+});
 document.getElementById('stravaConnectBtn').addEventListener('click', async () => {
   stravaSettings.clientId = document.getElementById('stravaClientIdInput').value.trim();
   stravaSettings.clientSecret = document.getElementById('stravaClientSecretInput').value.trim();
@@ -985,10 +995,56 @@ function applyMergedVeloxState(merged) {
   renderAllCharts();
 }
 
+async function encodeCompactSyncCode(payload) {
+  const jsonStr = JSON.stringify(payload);
+  if (typeof CompressionStream === 'function') {
+    try {
+      const stream = new Blob([jsonStr]).stream().pipeThrough(new CompressionStream('gzip'));
+      const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 0x8000) {
+        bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      }
+      const b64url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return 'VELOX2:' + b64url;
+    } catch (_) {}
+  }
+  return 'VELOX1:' + btoa(unescape(encodeURIComponent(jsonStr)));
+}
+
+async function decodeCompactSyncCode(raw) {
+  const clean = String(raw || '').trim();
+  if (clean.startsWith('VELOX2:')) {
+    if (typeof DecompressionStream !== 'function') throw new Error('Browser tidak mendukung dekompresi VELOX2');
+    let b64 = clean.slice(7).replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const jsonStr = await new Response(stream).text();
+    return JSON.parse(jsonStr);
+  }
+  if (clean.startsWith('VELOX1:')) {
+    const jsonStr = decodeURIComponent(escape(atob(clean.slice(7))));
+    return JSON.parse(jsonStr);
+  }
+  throw new Error('Format kode harus diawali VELOX2: atau VELOX1:');
+}
+
 async function handleCloudSyncBridge(silent = false) {
+  const cloudBtn = document.getElementById('stravaCloudSyncBtn');
   if (!stravaSettings.accessToken) {
-    if (!silent) openStravaModal();
+    if (!silent) {
+      showToast('Hubungkan akun Strava terlebih dahulu untuk Auto-Sync antar HP');
+      openStravaModal();
+    }
     return;
+  }
+  const origBtnHtml = cloudBtn ? cloudBtn.innerHTML : '';
+  if (cloudBtn && !silent) {
+    cloudBtn.disabled = true;
+    cloudBtn.innerHTML = '<i class="ph-bold ph-arrows-clockwise"></i> Menyinkronkan…';
   }
   try {
     if (!silent) showToast('Menyelaraskan data HP 1 ↔ HP 2 via Strava…');
@@ -1010,7 +1066,12 @@ async function handleCloudSyncBridge(silent = false) {
     await pushCloudSyncState(merged, stravaSettings, saveState);
     if (!silent) showToast('✓ Semua data (Latihan, Tinggi, Berat, Jadwal) sinkron antar HP!');
   } catch (err) {
-    if (!silent) showToast(err.message || 'Cloud sync butuh deploy Netlify terbaru — gunakan Salin Kode Sync di bawah.');
+    if (!silent) showToast(err.message || 'Gagal Cloud Sync — pastikan koneksi aktif atau gunakan Salin Kode Sync.');
+  } finally {
+    if (cloudBtn && !silent) {
+      cloudBtn.disabled = false;
+      cloudBtn.innerHTML = origBtnHtml;
+    }
   }
 }
 
@@ -1047,27 +1108,115 @@ document.getElementById('stravaPullBtn').addEventListener('click', handleSyncFro
 document.getElementById('stravaImportAllBtn').addEventListener('click', handleImportFullStravaArchive);
 document.getElementById('stravaArchiveBtn').addEventListener('click', handleImportFullStravaArchive);
 document.getElementById('stravaCloudSyncBtn').addEventListener('click', () => handleCloudSyncBridge(false));
-document.getElementById('syncCodeCopyBtn').addEventListener('click', () => {
-  const payload = {
-    dailyLogs, workoutSessions, exerciseHistory, exerciseTargets, cardioTargets,
-    cardioSettings, appSettings, weekPlan: weekPlan.map((w) => ({ day: w.day, plan: w.plan })),
-    schedule, gpsSessions: gpsSessions.slice(0, 120), updatedAt: lastUpdatedAt
-  };
-  const code = 'VELOX1:' + btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
-  if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
-  showToast('✓ Kode Sync disalin — tempel di HP kedua!');
-});
-document.getElementById('syncCodePasteBtn').addEventListener('click', () => {
-  const raw = prompt('Tempel Kode Sync (VELOX1:...) dari HP pertama:');
-  if (!raw || !raw.trim().startsWith('VELOX1:')) { if (raw) showToast('Kode Sync tidak valid'); return; }
+document.getElementById('syncCodeCopyBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('syncCodeCopyBtn');
+  const orig = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '<i class="ph-bold ph-arrows-clockwise"></i> Mengompres…';
   try {
-    const json = decodeURIComponent(escape(atob(raw.trim().slice(7))));
-    const remote = JSON.parse(json);
+    const compactSessions = gpsSessions.slice(0, 60).map((s) => ({
+      ...s,
+      points: Array.isArray(s.points) ? s.points.filter((_, idx) => idx % Math.max(1, Math.ceil(s.points.length / 40)) === 0) : []
+    }));
+    const payload = {
+      dailyLogs, workoutSessions, exerciseHistory, exerciseTargets, cardioTargets,
+      cardioSettings, appSettings, weekPlan: weekPlan.map((w) => ({ day: w.day, plan: w.plan })),
+      schedule, gpsSessions: compactSessions, updatedAt: lastUpdatedAt
+    };
+    const code = await encodeCompactSyncCode(payload);
+    let copied = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(code); copied = true; } catch (_) {}
+    }
+    if (copied) {
+      showToast(`✓ Kode Sync terkompresi disalin (${(code.length / 1024).toFixed(1)} KB) — tempel di HP kedua!`);
+    } else {
+      // Fallback: open modal pre-filled so user can manually select & copy
+      openSyncCodeModal('copy', code);
+    }
+  } catch (err) {
+    showToast('Gagal membuat Kode Sync: ' + (err.message || 'error'));
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = orig;
+  }
+});
+
+let syncModalMode = 'paste';
+function openSyncCodeModal(mode = 'paste', initialVal = '') {
+  syncModalMode = mode;
+  const modal = document.getElementById('syncCodeModal');
+  const title = document.getElementById('syncCodeModalTitle');
+  const desc = document.getElementById('syncCodeModalDesc');
+  const ta = document.getElementById('syncCodeTextarea');
+  const clipBtn = document.getElementById('syncCodePasteClipBtn');
+  const confirmBtn = document.getElementById('syncCodeConfirmBtn');
+  if (!modal || !ta) return;
+  if (mode === 'copy') {
+    title.textContent = 'Salin Kode Sync';
+    desc.textContent = 'Salin seluruh kode terkompresi di bawah ini lalu tempel di HP kedua.';
+    ta.value = initialVal;
+    ta.readOnly = true;
+    clipBtn.style.display = 'none';
+    confirmBtn.innerHTML = '<i class="ph-bold ph-copy"></i> Salin & Tutup';
+  } else {
+    title.textContent = 'Tempel Kode Sync';
+    desc.innerHTML = 'Tempel kode sinkronisasi (<code>VELOX2:...</code> atau <code>VELOX1:...</code>) dari HP pertama untuk menggabungkan data.';
+    ta.value = initialVal;
+    ta.readOnly = false;
+    clipBtn.style.display = 'flex';
+    confirmBtn.innerHTML = '<i class="ph-bold ph-check-circle"></i> OK / Sinkronkan';
+  }
+  modal.classList.add('show');
+  setTimeout(() => { ta.focus(); if (mode === 'copy') ta.select(); }, 80);
+}
+function closeSyncCodeModal() {
+  const modal = document.getElementById('syncCodeModal');
+  if (modal) modal.classList.remove('show');
+}
+document.getElementById('syncCodePasteBtn').addEventListener('click', () => openSyncCodeModal('paste', ''));
+document.getElementById('syncCodeModalClose').addEventListener('click', closeSyncCodeModal);
+document.getElementById('syncCodeModal').addEventListener('click', (e) => { if (e.target.id === 'syncCodeModal') closeSyncCodeModal(); });
+document.getElementById('syncCodePasteClipBtn').addEventListener('click', async () => {
+  try {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      const txt = await navigator.clipboard.readText();
+      if (txt) {
+        document.getElementById('syncCodeTextarea').value = txt.trim();
+        showToast('✓ Kode ditempel dari clipboard');
+        return;
+      }
+    }
+    showToast('Tekan tahan kotak teks lalu pilih Tempel (Paste)');
+  } catch (_) {
+    showToast('Tekan tahan kotak teks lalu pilih Tempel (Paste)');
+  }
+});
+document.getElementById('syncCodeConfirmBtn').addEventListener('click', async () => {
+  const ta = document.getElementById('syncCodeTextarea');
+  const val = (ta.value || '').trim();
+  if (syncModalMode === 'copy') {
+    if (navigator.clipboard) navigator.clipboard.writeText(val).catch(() => {});
+    closeSyncCodeModal();
+    showToast('✓ Kode Sync disalin!');
+    return;
+  }
+  if (!val) { showToast('Tempel kode sync terlebih dahulu'); return; }
+  const btn = document.getElementById('syncCodeConfirmBtn');
+  const orig = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '<i class="ph-bold ph-arrows-clockwise"></i> Memproses…';
+  try {
+    const remote = await decodeCompactSyncCode(val);
     const merged = mergeVeloxSnapshots({ ...fullStateObject(), updatedAt: lastUpdatedAt }, remote);
     applyMergedVeloxState(merged);
+    closeSyncCodeModal();
     showToast('✓ Data HP 1 berhasil digabungkan ke HP ini!');
-  } catch (_) {
-    showToast('Gagal membaca Kode Sync');
+  } catch (err) {
+    showToast(err.message || 'Gagal membaca Kode Sync — pastikan kode utuh');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = orig;
   }
 });
 
@@ -1156,8 +1305,8 @@ function initGpsModule() {
       document.getElementById('gpsCadenceVal').innerHTML = `${st.cadence || 0} <span style="font-size:10px; color:var(--text-2);">spm</span>`;
       document.getElementById('gpsElevVal').innerHTML = `+${Math.round(st.elevGain)} <span style="font-size:10px; color:var(--text-2);">m</span>`;
 
-      const lastW = getLastKnownField('weight', selectedDate) || 68;
-      const kcal = gpsTracker ? gpsTracker.estimatedKcal(lastW) : 0;
+      const lastW = getLastKnownField('weight', selectedDate) || 65;
+      const kcal = gpsTracker ? gpsTracker.estimatedKcal(lastW, { age: appSettings.age, gender: appSettings.gender }) : 0;
       document.getElementById('gpsKcalVal').innerHTML = `${kcal} <span style="font-size:10px; color:var(--text-2);">kcal</span>`;
 
       const zone = calcIntensityZone(st.currentPaceSec || avgPaceSec, null);
@@ -1259,7 +1408,7 @@ document.getElementById('gpsPauseBtn').addEventListener('click', async () => {
   else if (gpsTracker.state === 'paused') { await gpsTracker.resume(); document.getElementById('gpsPauseBtn').innerHTML = '<i class="ph-fill ph-pause"></i> Jeda'; }
 });
 document.getElementById('gpsStopBtn').addEventListener('click', async () => {
-  const session = await gpsTracker.stopAndCollect(getLastKnownField('weight', selectedDate) || 68);
+  const session = await gpsTracker.stopAndCollect(getLastKnownField('weight', selectedDate) || 65, { age: appSettings.age, gender: appSettings.gender });
   document.getElementById('gpsControlsIdle').style.display = 'flex';
   document.getElementById('gpsControlsActive').style.display = 'none';
   gpsSessions.unshift(session);
@@ -2781,6 +2930,10 @@ function populateSettingsModal() {
   }
   if (stStat) stStat.textContent = stravaSettings.accessToken ? 'Terhubung ke Strava ✓' : 'Belum terhubung';
   if (aiMod) aiMod.value = aiSettings.model || 'llama-3.3-70b-versatile';
+  const ageEl = document.getElementById('setProfileAge');
+  const genEl = document.getElementById('setProfileGender');
+  if (ageEl) ageEl.value = appSettings.age ? String(appSettings.age) : '';
+  if (genEl) genEl.value = appSettings.gender || 'M';
 }
 
 const setThemeModeEl = document.getElementById('setThemeMode');
@@ -2810,6 +2963,21 @@ document.getElementById('setWeeklyKmTarget').addEventListener('change', (e) => {
   appSettings.weeklyKmTarget = Math.max(5, parseFloat(e.target.value) || 15);
   renderHomeDashboard(); saveState();
 });
+const setProfileAgeEl = document.getElementById('setProfileAge');
+if (setProfileAgeEl) {
+  setProfileAgeEl.addEventListener('change', (e) => {
+    const v = parseInt(e.target.value, 10);
+    appSettings.age = v >= 12 && v <= 90 ? v : null;
+    saveState();
+  });
+}
+const setProfileGenderEl = document.getElementById('setProfileGender');
+if (setProfileGenderEl) {
+  setProfileGenderEl.addEventListener('change', (e) => {
+    appSettings.gender = e.target.value === 'F' ? 'F' : 'M';
+    saveState();
+  });
+}
 document.getElementById('setLockWidgetBtn').addEventListener('click', async () => {
   if (!cardioSettings.lockScreenCard) await requestNativeNotificationPermission();
   cardioSettings.lockScreenCard = !cardioSettings.lockScreenCard;

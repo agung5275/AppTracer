@@ -10,6 +10,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
@@ -38,7 +42,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayDeque;
 
-public class VeloxGpsService extends Service implements LocationListener {
+public class VeloxGpsService extends Service implements LocationListener, SensorEventListener {
 
     public static final String PREFS_GPS = "velox_bg_gps_prefs";
     public static final String ACTION_START = "VELOX_GPS_START";
@@ -89,7 +93,22 @@ public class VeloxGpsService extends Service implements LocationListener {
 
     private Location lastFilteredLoc = null;
     private long lastMotionMs = 0;
+    private long movingMs = 0;
+    private long lastTickerMs = 0;
     private final ArrayDeque<double[]> speedWindow = new ArrayDeque<>(); // [tsMs, distMeters]
+
+    // Accelerometer / Step Sensor Fusion
+    private SensorManager sensorManager;
+    private Sensor stepSensor;
+    private Sensor accelSensor;
+    private boolean hasHardwareStep = false;
+    private final ArrayDeque<Long> stepTimestamps = new ArrayDeque<>();
+    private int stepsSinceLastGps = 0;
+    private int liveCadenceSpm = 0;
+    private long lastStepMs = 0;
+    private double accelFiltered = 9.81;
+    private boolean accelPeakArmed = false;
+    private long lastAccelStepMs = 0;
     private final JSONArray pointsArr = new JSONArray();
     private final JSONArray splitsArr = new JSONArray();
     private int nextSplitKm = 1;
@@ -101,6 +120,12 @@ public class VeloxGpsService extends Service implements LocationListener {
         super.onCreate();
         fusedClient = LocationServices.getFusedLocationProviderClient(this);
         locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sensorManager != null) {
+            stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
+            accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            hasHardwareStep = stepSensor != null;
+        }
         tickerHandler = new Handler(Looper.getMainLooper());
         fusedCallback = new LocationCallback() {
             @Override
@@ -169,7 +194,13 @@ public class VeloxGpsService extends Service implements LocationListener {
         lastElapsedNanos = 0;
         lastFilteredLoc = null;
         lastMotionMs = startedAt;
+        movingMs = 0;
+        lastTickerMs = startedAt;
         speedWindow.clear();
+        stepTimestamps.clear();
+        stepsSinceLastGps = 0;
+        liveCadenceSpm = 0;
+        lastStepMs = 0;
         nextSplitKm = 1;
         lastSplitElapsedMs = 0;
         lastSplitAlt = null;
@@ -180,6 +211,7 @@ public class VeloxGpsService extends Service implements LocationListener {
         int fgType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0;
         ServiceCompat.startForeground(this, NOTIF_ID, buildNotification("00:00 · 0.00 km"), fgType);
         requestLocationUpdates();
+        registerMotionSensors();
         startTicker();
         persistSnapshot(true);
     }
@@ -191,6 +223,7 @@ public class VeloxGpsService extends Service implements LocationListener {
         currentSpeedKmh = 0;
         speedWindow.clear();
         removeLocationUpdates();
+        unregisterMotionSensors();
         updateNotification();
         persistSnapshot(true);
     }
@@ -199,10 +232,13 @@ public class VeloxGpsService extends Service implements LocationListener {
         if (!isRunning || !isPaused) return;
         isPaused = false;
         resumedAt = System.currentTimeMillis();
+        lastTickerMs = resumedAt;
         kalmanVariance = -1; // Re-anchor cleanly without straight jump across pause
         lastFilteredLoc = null;
         speedWindow.clear();
+        stepsSinceLastGps = 0;
         requestLocationUpdates();
+        registerMotionSensors();
         updateNotification();
         persistSnapshot(true);
     }
@@ -214,6 +250,7 @@ public class VeloxGpsService extends Service implements LocationListener {
         isRunning = false;
         isPaused = false;
         removeLocationUpdates();
+        unregisterMotionSensors();
         stopTicker();
         releaseWakeLock();
         persistSnapshot(false);
@@ -284,14 +321,93 @@ public class VeloxGpsService extends Service implements LocationListener {
         }
     }
 
+    private void registerMotionSensors() {
+        if (sensorManager == null) return;
+        try {
+            if (stepSensor != null) {
+                sensorManager.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_GAME);
+            }
+            if (!hasHardwareStep && accelSensor != null) {
+                sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void unregisterMotionSensors() {
+        if (sensorManager != null) {
+            try { sensorManager.unregisterListener(this); } catch (Exception ignored) {}
+        }
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (!isRunning || isPaused || event == null) return;
+        long now = System.currentTimeMillis();
+        if (event.sensor.getType() == Sensor.TYPE_STEP_DETECTOR) {
+            recordStep(now);
+        } else if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER && !hasHardwareStep) {
+            double mag = Math.sqrt(
+                event.values[0] * event.values[0] +
+                event.values[1] * event.values[1] +
+                event.values[2] * event.values[2]
+            );
+            accelFiltered = accelFiltered * 0.8 + mag * 0.2;
+            if (accelFiltered > 11.4 && !accelPeakArmed) {
+                accelPeakArmed = true;
+            } else if (accelFiltered < 10.1 && accelPeakArmed) {
+                accelPeakArmed = false;
+                if (now - lastAccelStepMs >= 240L) {
+                    lastAccelStepMs = now;
+                    recordStep(now);
+                }
+            }
+        }
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    private void recordStep(long nowMs) {
+        lastStepMs = nowMs;
+        stepsSinceLastGps++;
+        stepTimestamps.addLast(nowMs);
+        while (!stepTimestamps.isEmpty() && nowMs - stepTimestamps.peekFirst() > 6000L) {
+            stepTimestamps.removeFirst();
+        }
+        if (stepTimestamps.size() >= 2) {
+            long spanMs = Math.max(1000L, stepTimestamps.peekLast() - stepTimestamps.peekFirst());
+            liveCadenceSpm = (int) Math.min(220, Math.round(((stepTimestamps.size() - 1) * 60000.0) / spanMs));
+        }
+    }
+
+    private double estimatedStrideMeters() {
+        if ("Walk".equals(sport) || liveCadenceSpm < 130) return 0.72;
+        if (liveCadenceSpm >= 175) return 1.18;
+        if (liveCadenceSpm >= 158) return 0.98;
+        return 0.84;
+    }
+
     private void startTicker() {
         stopTicker();
+        lastTickerMs = System.currentTimeMillis();
         tickerRunnable = new Runnable() {
             @Override
             public void run() {
+                long now = System.currentTimeMillis();
+                long dt = Math.max(0L, Math.min(2500L, now - lastTickerMs));
+                lastTickerMs = now;
                 if (isRunning && !isPaused) {
-                    if (System.currentTimeMillis() - lastMotionMs > 4500L) {
+                    boolean gpsMoving = (now - lastMotionMs) <= 5000L;
+                    boolean stepMoving = (now - lastStepMs) <= 3000L && liveCadenceSpm >= 80;
+                    if (gpsMoving || stepMoving) {
+                        movingMs += dt;
+                    }
+                    if (!gpsMoving && !stepMoving) {
                         currentSpeedKmh = 0;
+                        liveCadenceSpm = 0;
+                    }
+                    if (now - lastStepMs > 3500L) {
+                        liveCadenceSpm = 0;
                     }
                     updateNotification();
                     persistSnapshot(true);
@@ -309,9 +425,8 @@ public class VeloxGpsService extends Service implements LocationListener {
     }
 
     private long getElapsedMs() {
-        if (!isRunning) return elapsedMsBeforePause;
-        if (isPaused) return elapsedMsBeforePause;
-        return elapsedMsBeforePause + (System.currentTimeMillis() - resumedAt);
+        if (!isRunning) return movingMs;
+        return movingMs;
     }
 
     @Override
@@ -353,13 +468,21 @@ public class VeloxGpsService extends Service implements LocationListener {
 
         long nowMs = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
 
-        // Reject degraded cell/poor fixes once locked, unless stale > 12s
+        // Reject degraded cell/poor fixes once locked; bridge short drops using step sensor fusion
         long sinceLastMs = kalmanLastMs > 0 ? Math.max(0, nowMs - kalmanLastMs) : 0;
-        if (pointsArr.length() > 0 && acc > (sinceLastMs > 12000L ? 34f : 24f)) {
+        if (pointsArr.length() > 0 && acc > (sinceLastMs > 12000L ? 30f : 22f)) {
+            if (stepsSinceLastGps >= 4 && liveCadenceSpm >= 90 && !"Ride".equals(sport)) {
+                double stepDistKm = (stepsSinceLastGps * estimatedStrideMeters()) / 1000.0;
+                distanceKm += stepDistKm;
+                stepsSinceLastGps = 0;
+                lastMotionMs = System.currentTimeMillis();
+                double stepSpeedKmh = Math.min(maxSportSpeedKmh(), (liveCadenceSpm * estimatedStrideMeters() * 60.0) / 1000.0);
+                currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * 0.4 + stepSpeedKmh * 0.6) : stepSpeedKmh;
+            }
             persistSnapshot(true);
             return;
         }
-        if (pointsArr.length() == 0 && acc > 42f) {
+        if (pointsArr.length() == 0 && acc > 35f) {
             persistSnapshot(true);
             return;
         }
@@ -413,26 +536,31 @@ public class VeloxGpsService extends Service implements LocationListener {
             }
 
             lastMotionMs = System.currentTimeMillis();
+            stepsSinceLastGps = 0;
             double dKm = dMeters / 1000.0;
             distanceKm += dKm;
 
-            // 3-second rolling path speed + Doppler velocity fusion for instant Strava-grade pace
+            // 5-second rolling path speed + Doppler + step-cadence sprint fusion
             long sysNow = System.currentTimeMillis();
             speedWindow.addLast(new double[]{ sysNow, dMeters });
-            while (!speedWindow.isEmpty() && sysNow - speedWindow.peekFirst()[0] > 3000L) {
+            while (!speedWindow.isEmpty() && sysNow - speedWindow.peekFirst()[0] > 5000L) {
                 speedWindow.removeFirst();
             }
             double winDist = 0;
             for (double[] item : speedWindow) winDist += item[1];
             double winSec = speedWindow.size() >= 2
-                ? Math.max(1.0, (speedWindow.peekLast()[0] - speedWindow.peekFirst()[0]) / 1000.0)
+                ? Math.max(1.2, (speedWindow.peekLast()[0] - speedWindow.peekFirst()[0]) / 1000.0)
                 : dtSec;
             double pathSpeedKmh = (winDist / winSec) * 3.6;
             double dopplerKmh = dopplerMoving ? loc.getSpeed() * 3.6 : pathSpeedKmh;
-            double targetSpeed = (dopplerMoving && acc <= 16f)
-                ? (dopplerKmh * 0.75 + pathSpeedKmh * 0.25)
+            double cadenceBoostKmh = (liveCadenceSpm >= 168 && !"Ride".equals(sport))
+                ? (liveCadenceSpm * estimatedStrideMeters() * 60.0) / 1000.0
                 : pathSpeedKmh;
-            currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * 0.25 + targetSpeed * 0.75) : targetSpeed;
+            double targetSpeed = (dopplerMoving && acc <= 16f)
+                ? (dopplerKmh * 0.65 + pathSpeedKmh * 0.25 + cadenceBoostKmh * 0.10)
+                : (pathSpeedKmh * 0.8 + cadenceBoostKmh * 0.2);
+            double emaAlpha = (liveCadenceSpm >= 168 || Math.abs(targetSpeed - currentSpeedKmh) > 2.0) ? 0.65 : 0.45;
+            currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * (1.0 - emaAlpha) + targetSpeed * emaAlpha) : targetSpeed;
 
             // EMA elevation smoothing with 1.5m hysteresis
             if (loc.hasAltitude()) {
@@ -508,6 +636,7 @@ public class VeloxGpsService extends Service implements LocationListener {
             snap.put("satUsed", satUsed);
             snap.put("satTotal", satTotal);
             snap.put("multiBand", multiBand);
+            snap.put("cadence", liveCadenceSpm);
             snap.put("speedKmh", Math.round(currentSpeedKmh * 10.0) / 10.0);
             snap.put("splits", splitsArr);
             snap.put("points", pointsArr);
@@ -578,6 +707,7 @@ public class VeloxGpsService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         removeLocationUpdates();
+        unregisterMotionSensors();
         stopTicker();
         releaseWakeLock();
         super.onDestroy();

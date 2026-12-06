@@ -35,8 +35,21 @@ export function renderMarkdown(raw) {
   while (i < lines.length) {
     const line = lines[i].trimEnd();
 
+    // Fenced Code Block (```lang ... ```)
+    if (/^\s*```/.test(line)) {
+      i++;
+      const codeLines = [];
+      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        codeLines.push(escapeHtml(lines[i]));
+        i++;
+      }
+      if (i < lines.length) i++;
+      html += `<div class="md-pre-wrap"><pre class="md-pre"><code>${codeLines.join('\n')}</code></pre></div>`;
+      continue;
+    }
+
     // Markdown Table: header | ... | followed by | --- | --- |
-    if (line.trim().startsWith('|') && i + 1 < lines.length && /^\s*\|[\s\-:|]+\|\s*$/.test(lines[i + 1])) {
+    if (line.trim().startsWith('|') && i + 1 < lines.length && /^\s*\|?[\s\-:|]+\|\s*$/.test(lines[i + 1])) {
       const headers = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => renderInline(c.trim()));
       i += 2;
       let rowsHtml = '';

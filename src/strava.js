@@ -251,8 +251,10 @@ export async function pullCloudSyncState(stravaSettings, saveCb) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'pull', access_token: accessToken })
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) throw new Error((data && data.error) || 'Gagal menarik data sync dari server.');
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.ok) {
+    throw new Error((data && data.error) || `Server sync bermasalah (HTTP ${res.status}). Coba lagi atau pakai Kode Sync.`);
+  }
   return data;
 }
 
@@ -263,8 +265,10 @@ export async function pushCloudSyncState(snapshot, stravaSettings, saveCb) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'push', access_token: accessToken, snapshot })
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) throw new Error((data && data.error) || 'Gagal menyimpan data sync ke server.');
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.ok) {
+    throw new Error((data && data.error) || `Gagal menyimpan sync ke server (HTTP ${res.status}).`);
+  }
   return data;
 }
 

@@ -825,6 +825,29 @@
   </div>
 </div>
 
+<!-- CROSS-DEVICE SYNC CODE MODAL (SCROLLABLE + STICKY FOOTER) -->
+<div class="modal-backdrop" id="syncCodeModal">
+  <div class="modal-sheet sync-code-sheet">
+    <div class="modal-head">
+      <div>
+        <div class="eyebrow">VELOX // DEVICE SYNC</div>
+        <h2 style="font-size:19px; font-weight:700;" id="syncCodeModalTitle">Tempel Kode Sync</h2>
+      </div>
+      <button class="icon-btn-round" id="syncCodeModalClose">×</button>
+    </div>
+    <div class="sync-code-body">
+      <div style="font-size:12px; color:var(--text-2); line-height:1.45; margin-bottom:10px;" id="syncCodeModalDesc">
+        Tempel kode sinkronisasi (<code>VELOX2:...</code> atau <code>VELOX1:...</code>) dari HP pertama untuk menggabungkan data latihan, berat badan, dan riwayat lari.
+      </div>
+      <textarea id="syncCodeTextarea" class="sync-code-textarea" placeholder="Tempel kode VELOX2:... di sini"></textarea>
+    </div>
+    <div class="sync-code-footer">
+      <button class="btn btn-outline" id="syncCodePasteClipBtn" style="flex:1;"><i class="ph-bold ph-clipboard-text"></i> Tempel Clipboard</button>
+      <button class="btn btn-orange" id="syncCodeConfirmBtn" style="flex:1.2;"><i class="ph-bold ph-check-circle"></i> OK / Sinkronkan</button>
+    </div>
+  </div>
+</div>
+
 <!-- PREMIUM ACTIVITY DETAIL SHEET (VELOX GPS & STRAVA ARCHIVE) -->
 <div class="modal-backdrop" id="runDetailModal">
   <div class="modal-sheet" style="max-height:92dvh;">
@@ -977,6 +1000,19 @@
           <div class="settings-row-sub">Patokan grafik mileage &amp; progress bar</div>
         </div>
         <input class="settings-input" type="number" id="setWeeklyKmTarget" min="5" max="200" step="1" style="width:76px; text-align:right;">
+      </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-row-title">Profil Kalori MET (Usia &amp; Gender)</div>
+          <div class="settings-row-sub">Opsional untuk akurasi kalori (berat default 65 kg jika kosong)</div>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <input class="settings-input" type="number" id="setProfileAge" min="12" max="90" placeholder="Usia" style="width:58px; text-align:center;">
+          <select class="settings-select" id="setProfileGender" style="padding:7px 8px;">
+            <option value="M">Pria</option>
+            <option value="F">Wanita</option>
+          </select>
+        </div>
       </div>
       <div class="settings-row">
         <div>

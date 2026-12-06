@@ -583,6 +583,7 @@ export class LiveGpsTracker {
     this.satUsed = snap.satUsed || 0;
     this.satTotal = snap.satTotal || 0;
     this.multiBand = !!snap.multiBand;
+    this.nativeCadence = snap.cadence || 0;
     this.currentSpeedKmh = snap.speedKmh || 0;
     this.currentPaceSec = this.currentSpeedKmh > 0.5 ? Math.round(3600 / this.currentSpeedKmh) : 0;
     this.elapsedBeforePause = snap.durationSec || 0;
@@ -615,12 +616,42 @@ export class LiveGpsTracker {
     return this.elapsedBeforePause + (Date.now() - this.resumedAt) / 1000;
   }
 
-  estimatedKcal(weightKg = 68) {
-    const met = this.sport === 'Ride' ? 7.8 : this.sport === 'Walk' ? 3.8 : 9.8;
-    return Math.round(met * weightKg * (this.getElapsedSec() / 3600));
+  dynamicMetForSpeed(speedKmh) {
+    if (this.sport === 'Ride') {
+      if (speedKmh < 16) return 4.5;
+      if (speedKmh < 20) return 6.8;
+      if (speedKmh < 25) return 8.5;
+      return 10.5;
+    }
+    // ACSM / Compendium dynamic running & walking MET
+    if (speedKmh < 4.5) return 3.3;
+    if (speedKmh < 6.2) return 4.3;
+    if (speedKmh < 7.4) return 6.0;
+    if (speedKmh < 8.4) return 7.2;
+    if (speedKmh < 9.6) return 8.8;
+    if (speedKmh < 11.2) return 10.0;
+    if (speedKmh < 13.0) return 11.5;
+    return 12.8;
+  }
+
+  estimatedKcal(weightKg = 65, profile = null) {
+    const w = Number(weightKg) > 25 ? Number(weightKg) : 65;
+    const durSec = this.getElapsedSec();
+    if (durSec <= 0) return 0;
+    const avgKmh = (this.distanceKm > 0.05 && durSec > 10)
+      ? (this.distanceKm / (durSec / 3600))
+      : this.currentSpeedKmh;
+    const met = this.dynamicMetForSpeed(avgKmh > 0.5 ? avgKmh : (this.sport === 'Walk' ? 4.8 : 7.5));
+    let factor = 1.0;
+    if (profile && profile.gender === 'F') factor *= 0.92;
+    if (profile && Number(profile.age) > 30) {
+      factor *= Math.max(0.84, 1.0 - (Number(profile.age) - 30) * 0.0025);
+    }
+    return Math.round(met * w * (durSec / 3600) * factor);
   }
 
   estimatedCadence() {
+    if (this.nativeCadence > 0 && this.state === 'running') return this.nativeCadence;
     if (this.state !== 'running' || this.currentSpeedKmh < 2.2) return 0;
     if (this.sport === 'Ride') return Math.min(105, Math.max(60, Math.round(58 + this.currentSpeedKmh * 1.4)));
     if (this.sport === 'Walk') return Math.min(138, Math.max(95, Math.round(92 + this.currentSpeedKmh * 7)));
@@ -712,7 +743,7 @@ export class LiveGpsTracker {
     this._emit();
   }
 
-  async stopAndCollect(weightKg = 68) {
+  async stopAndCollect(weightKg = 65, profile = null) {
     await hapticTap('success');
     if (hasNativeBgGps()) {
       clearInterval(this.bgSyncInterval);
@@ -752,7 +783,7 @@ export class LiveGpsTracker {
       avgSpeedKmh,
       cadence: this.estimatedCadence(),
       elevGain: Math.round(this.elevGain),
-      kcal: this.estimatedKcal(weightKg),
+      kcal: this.estimatedKcal(weightKg, profile),
       avgHr: null,
       maxHr: null,
       splits: baseSplits,
@@ -827,14 +858,15 @@ export class LiveGpsTracker {
 
       this.distanceKm += dKm;
       this.speedWindow.push({ ts: nowMs, m: dMeters });
-      while (this.speedWindow.length && nowMs - this.speedWindow[0].ts > 3000) this.speedWindow.shift();
+      while (this.speedWindow.length && nowMs - this.speedWindow[0].ts > 5000) this.speedWindow.shift();
       const winDist = this.speedWindow.reduce((a, b) => a + b.m, 0);
       const winSec = this.speedWindow.length >= 2
-        ? Math.max(1.0, (this.speedWindow[this.speedWindow.length - 1].ts - this.speedWindow[0].ts) / 1000)
+        ? Math.max(1.2, (this.speedWindow[this.speedWindow.length - 1].ts - this.speedWindow[0].ts) / 1000)
         : dtSec;
       const pathSpeed = ((winDist / 1000) / winSec) * 3600;
-      const targetSpeed = (dopplerMoving && acc <= 16) ? (pt.speed * 3.6 * 0.75 + pathSpeed * 0.25) : pathSpeed;
-      this.currentSpeedKmh = this.currentSpeedKmh > 0 ? (this.currentSpeedKmh * 0.25 + targetSpeed * 0.75) : targetSpeed;
+      const targetSpeed = (dopplerMoving && acc <= 16) ? (pt.speed * 3.6 * 0.72 + pathSpeed * 0.28) : pathSpeed;
+      const emaAlpha = Math.abs(targetSpeed - this.currentSpeedKmh) > 2.0 ? 0.65 : 0.45;
+      this.currentSpeedKmh = this.currentSpeedKmh > 0 ? (this.currentSpeedKmh * (1 - emaAlpha) + targetSpeed * emaAlpha) : targetSpeed;
       this.currentPaceSec = this.currentSpeedKmh > 0.5 ? Math.round(3600 / this.currentSpeedKmh) : 0;
 
       if (pt.alt) {
