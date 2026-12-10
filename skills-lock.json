@@ -7,11 +7,25 @@
       "source": "HoangNguyen0403/agent-skills-standard",
       "sourceType": "github"
     },
+    "android-webview-debug": {
+      "commit": "bd309bc68127c86078256a7563de27511d32caa7",
+      "computedHash": "22c9d1849a9601e8e70638c112ddf38c3c25c3e57f106dabdb4cfa17192acdfa",
+      "skillPath": "skills/android-webview-debug/SKILL.md",
+      "source": "FuDesign2008/open-skills",
+      "sourceType": "github"
+    },
     "ask-matt": {
       "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
       "computedHash": "516f7650d0077f3f473aa21f3cdda6d7525c06c1163dfd7ce152405a8bac52e5",
       "skillPath": "skills/engineering/ask-matt/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "best-practices": {
+      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+      "computedHash": "071ad7608cf92ad980330a6b1646f6bc568f5651d615e4c4a9fde225ceb9360c",
+      "skillPath": "skills/best-practices/SKILL.md",
+      "source": "addyosmani/web-quality-skills",
       "sourceType": "github"
     },
     "brainstorming": {
@@ -21,10 +35,24 @@
       "source": "obra/superpowers",
       "sourceType": "github"
     },
+    "breakdown-feature-prd": {
+      "commit": "fd7ed59cc7f06e827716d93460fd830fab64a4ac",
+      "computedHash": "b4193e634ea5794b3af4865cc100a066bffb5f601bdac3606f249ae2abf418e7",
+      "skillPath": "skills/breakdown-feature-prd/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    },
     "capacitor-best-practices": {
       "commit": "e82217b8fa76e11a2b2fdb49c6a221df8359cb54",
       "computedHash": "541b0dd17db972b1eee59ccab876e68e5db99d130c09db2c43a88afb95154db9",
       "skillPath": "skills/capacitor-best-practices/SKILL.md",
+      "source": "Cap-go/capgo-skills",
+      "sourceType": "github"
+    },
+    "capacitor-offline-first": {
+      "commit": "425277d1cb93c3d1af7d8430bab84ebe958e0305",
+      "computedHash": "254912187d3d45101dbb80cdb603a98c7671825443923c2d070cee1d82fc534f",
+      "skillPath": "skills/capacitor-offline-first/SKILL.md",
       "source": "Cap-go/capgo-skills",
       "sourceType": "github"
     },
@@ -35,10 +63,24 @@
       "source": "Cap-go/capgo-skills",
       "sourceType": "github"
     },
+    "capacitor-plugins": {
+      "commit": "425277d1cb93c3d1af7d8430bab84ebe958e0305",
+      "computedHash": "ad01b5bb6e00039a196924fb7cb0bcc1348d39820b50df877a31b8b9bee9bed7",
+      "skillPath": "skills/capacitor-plugins/SKILL.md",
+      "source": "Cap-go/capgo-skills",
+      "sourceType": "github"
+    },
     "capacitor-security": {
       "commit": "e82217b8fa76e11a2b2fdb49c6a221df8359cb54",
       "computedHash": "62891d2b3adeeac2fbcfc891786b788531eb405bd190b81a0863feebdea1d932",
       "skillPath": "skills/capacitor-security/SKILL.md",
+      "source": "Cap-go/capgo-skills",
+      "sourceType": "github"
+    },
+    "capacitor-testing": {
+      "commit": "425277d1cb93c3d1af7d8430bab84ebe958e0305",
+      "computedHash": "65e8edebec22d481f395b543b5aa5f93721247326080b9be389186d79d29f454",
+      "skillPath": "skills/capacitor-testing/SKILL.md",
       "source": "Cap-go/capgo-skills",
       "sourceType": "github"
     },
@@ -75,6 +117,13 @@
       "computedHash": "d40f025dc1b0f2020663260f38f2bcb8d6ed3523afb11e5fda624b01238677e8",
       "skillPath": "skills/engineering/codebase-design/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "create-prd": {
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "computedHash": "55e1d723ec9d3e80b738312ed11ef16bfa5f79e56f73b1c71e1a605a92fed800",
+      "skillPath": "pm-execution/skills/create-prd/SKILL.md",
+      "source": "phuryn/pm-skills",
       "sourceType": "github"
     },
     "debugging-capacitor": {
@@ -131,6 +180,13 @@
       "computedHash": "58b364f6e3f64602c7cfd0b34ceaad9de95d41fe7e4b46b274843ba19fc01ccc",
       "skillPath": "skills/executing-plans/SKILL.md",
       "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "find-skills": {
+      "commit": "2e23a462e251c5a93cb136196e6b01be07e3e748",
+      "computedHash": "7bc223e2aafbdbf6e50ea243ba6ef67fe432bb069ab439fea0390795dac0bf7f",
+      "skillPath": "skills/find-skills/SKILL.md",
+      "source": "vercel-labs/skills",
       "sourceType": "github"
     },
     "finishing-a-development-branch": {
@@ -203,6 +259,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "ios-android-logs": {
+      "commit": "425277d1cb93c3d1af7d8430bab84ebe958e0305",
+      "computedHash": "b4ad121e0bca7010a4221d1ac0b69e9e63ce6525bd515b0e8e4cc595c6c85aec",
+      "skillPath": "skills/ios-android-logs/SKILL.md",
+      "source": "Cap-go/capgo-skills",
+      "sourceType": "github"
+    },
     "loop-me": {
       "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
       "computedHash": "5dac8f9919f3e1a528a4f1f00db07c81c3e6092e706376d81c697d16422ab163",
@@ -222,6 +285,13 @@
       "computedHash": "6221bc87297bacbee693f46d6bb081b5e385ede64017c66a6b40dddddf4ffddf",
       "skillPath": "skills/in-progress/perfect-docs/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "playwright-best-practices": {
+      "commit": "0b75b5835a87de1fdd202ba965f3bc5a27738fdf",
+      "computedHash": "111e9d3e9d63dea34814120fb6583c0b28ee45371662801d8e8d8bdf4b05dcb0",
+      "skillPath": "playwright-best-practices/SKILL.md",
+      "source": "currents-dev/playwright-best-practices-skill",
       "sourceType": "github"
     },
     "ponytail": {
@@ -280,6 +350,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "pwa-development": {
+      "commit": "8b02956288b185d1979e1e8877a0afe437cffa9a",
+      "computedHash": "dfff1cfb9ced1ba365ac56c65d52eac9aed14783674e76374da3751d6ac8c251",
+      "skillPath": "skills/pwa-development/SKILL.md",
+      "source": "alinaqi/maggy",
+      "sourceType": "github"
+    },
     "receiving-code-review": {
       "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
       "computedHash": "528d336858d6f7d22cfcb887a249409ce682cb7d37a939cb15a82f2576a35876",
@@ -308,11 +385,25 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "safe-area-handling": {
+      "commit": "425277d1cb93c3d1af7d8430bab84ebe958e0305",
+      "computedHash": "a600ac7626c81ac4d511d59b9f7dd856a886550d5b8f605e8a42b3391a906163",
+      "skillPath": "skills/safe-area-handling/SKILL.md",
+      "source": "Cap-go/capgo-skills",
+      "sourceType": "github"
+    },
     "scaffold-exercises": {
       "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
       "computedHash": "019bbcc250992c776244aa1c818aed4015364f65bb9d1dbfd3bef9bae196b065",
       "skillPath": "skills/misc/scaffold-exercises/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "security-audit": {
+      "commit": "b0a6a596009deae77e8b99666af348093dde2c51",
+      "computedHash": "658724897ae1086696df75489bbf369ec729756358176cdbd4350299b7c17a9c",
+      "skillPath": "skills/security-audit/SKILL.md",
+      "source": "squirrelscan/skills",
       "sourceType": "github"
     },
     "setup-matt-pocock-skills": {
@@ -336,11 +427,25 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "software-architecture": {
+      "commit": "0cf6ea516410b588370dc9c2b85d4378483d7248",
+      "computedHash": "4ff0d64a71935d2f1676f67d06902891dbed80d20c989a352264f0b29d6c734b",
+      "skillPath": "skills/software-architecture/SKILL.md",
+      "source": "sickn33/agentic-awesome-skills",
+      "sourceType": "github"
+    },
     "software-factory": {
       "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
       "computedHash": "2b1ea5b8cd7d5c122f1503c71326a231791908d4f0aa107f1cec57bb6255e118",
       "skillPath": "skills/in-progress/software-factory/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "spec-driven-development": {
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488",
+      "computedHash": "e560111a2823150a1be6d5a264cd3449dbdb9c67de011eea29204b4dee438e58",
+      "skillPath": "skills/spec-driven-development/SKILL.md",
+      "source": "addyosmani/agent-skills",
       "sourceType": "github"
     },
     "speckit-analyze": {
@@ -558,6 +663,13 @@
       "computedHash": "70c9bf9f5a84b6849760f9492f569d5aa12307a0310323fde5f583144730c26c",
       "skillPath": "skills/productivity/wait-what/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "watch": {
+      "commit": "03ceb42f7fa2c4439aca01752118044baabffb8f",
+      "computedHash": "26c7f5055f38651b6da2649506ad34f3d98ade4b540e417acb74efbf3258bf72",
+      "skillPath": "skills/watch/SKILL.md",
+      "source": "bradautomates/claude-video",
       "sourceType": "github"
     },
     "wayfinder": {

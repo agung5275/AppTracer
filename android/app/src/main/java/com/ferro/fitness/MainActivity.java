@@ -17,6 +17,9 @@ public class MainActivity extends BridgeActivity {
     private int lastTopDp = 0;
     private int lastBottomDp = 0;
     private int lastImeDp = 0;
+    private int appliedTopDp = -1;
+    private int appliedBottomDp = -1;
+    private int appliedImeDp = -1;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -62,11 +65,16 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        appliedTopDp = -1;
         applySafeAreaVars(lastTopDp, lastBottomDp, lastImeDp);
     }
 
     private void applySafeAreaVars(int topDp, int bottomDp, int imeDp) {
+        if (topDp == appliedTopDp && bottomDp == appliedBottomDp && imeDp == appliedImeDp) return;
         if (getBridge() == null || getBridge().getWebView() == null) return;
+        appliedTopDp = topDp;
+        appliedBottomDp = bottomDp;
+        appliedImeDp = imeDp;
         WebView webView = getBridge().getWebView();
         String js = "document.documentElement.style.setProperty('--android-sat','" + topDp + "px');" +
                     "document.documentElement.style.setProperty('--android-sab','" + bottomDp + "px');" +

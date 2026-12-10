@@ -850,7 +850,7 @@ input, textarea {
 #detailMapContainer .leaflet-tile-pane { filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(94%) grayscale(88%); }
 
 .detail-map-box {
-  height: 215px;
+  height: 248px;
   border-radius: 20px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -989,13 +989,14 @@ input, textarea {
 
 .split-row {
   display: grid;
-  grid-template-columns: 36px 66px 1fr 44px;
+  grid-template-columns: minmax(48px, auto) 68px 1fr 48px;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: 12px;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: 10px;
   background: var(--surface-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .split-row.head {
@@ -1300,7 +1301,8 @@ body.keyboard-open #chat.screen.active {
 .chat-header-title .eyebrow { font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--orange); }
 .chat-header-title h1 { font-size: 24px; font-weight: 700; line-height: 1.1; }
 .chat-header-actions { display: flex; align-items: center; gap: 7px; }
-.icon-btn-round { width: 36px; height: 36px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); display: flex; align-items: center; justify-content: center; font-size: 16px; }
+.icon-btn-round { width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); display: flex; align-items: center; justify-content: center; font-size: 17px; transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease; }
+.danger-icon-btn { color: #ff5c5c; border-color: rgba(255, 92, 92, 0.28); background: rgba(255, 92, 92, 0.08); }
 #aiModeDesc { font-size: 12.5px !important; }
 
 .chat-area {
@@ -1675,6 +1677,224 @@ body.theme-light .switch.on::after { background: #ffffff; }
   border-top: 1px solid var(--border);
   z-index: 2;
 }
+
+/* ==========================================================================
+   VELOX v4.2: FULL-SCREEN DETAIL, WORKOUT CONFIGURATOR & MOTION CRAFT (VIDEOS 1–4)
+   ========================================================================== */
+
+/* Tabular Numbers Across All Live Telemetry (Video 2 #3: zero digit jitter) */
+.rval, .tval, .run-hero-dist, .mono, .gps-session-meta, .rmb-summary-chip {
+  font-variant-numeric: tabular-nums;
+}
+
+.rm-tile-accent {
+  border-color: var(--border-orange) !important;
+  background: linear-gradient(155deg, rgba(255, 85, 22, 0.12), var(--surface-2)) !important;
+}
+
+/* Press Shrink & Tactile Feedback (Video 4 #1: scale(0.955) while pressed) */
+.btn, .chip, .run-type-pill, .mini-pill-btn, .icon-btn-round, .gps-lap-btn, .link-btn {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, background-color 160ms ease, border-color 160ms ease;
+}
+.btn:active, .chip:active, .run-type-pill:active, .mini-pill-btn:active, .icon-btn-round:active, .gps-lap-btn:active, .link-btn:active {
+  transform: scale(0.955);
+  transition-duration: 75ms;
+}
+
+/* Stage the Focus + Never Pop From Zero + Exit Faster Than Enter (Video 3 #6, Video 4 #2 & #9) */
+.modal-backdrop {
+  transition: opacity 140ms ease-in, backdrop-filter 140ms ease-in;
+}
+.modal-backdrop.show {
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), backdrop-filter 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.modal-backdrop .modal-sheet {
+  transform: scale(0.95) translateY(10px);
+  opacity: 0;
+  transition: transform 140ms ease-in, opacity 140ms ease-in;
+}
+.modal-backdrop.show .modal-sheet {
+  transform: scale(1) translateY(0);
+  opacity: 1;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Full-Screen Native Activity Page (Replaces centered floating modal) */
+.modal-backdrop.fullscreen-page {
+  padding: 0 !important;
+  align-items: stretch !important;
+  justify-content: stretch !important;
+  background: var(--bg) !important;
+}
+.modal-sheet.fullscreen-sheet {
+  width: 100vw !important;
+  max-width: none !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  border-radius: 0 !important;
+  border: none !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden !important;
+  background: var(--bg);
+}
+.fullscreen-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(12px + var(--safe-top)) 16px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 3;
+}
+.fullscreen-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 14px 16px 20px;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+}
+.fullscreen-footer {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px calc(18px + var(--safe-bottom));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 3;
+}
+
+/* Interactive Structured Workout Builder in Run Mode Panel (Origin-aware expand) */
+@keyframes panelExpandIn {
+  from { opacity: 0; transform: scaleY(0.94) translateY(-4px); }
+  to { opacity: 1; transform: scaleY(1) translateY(0); }
+}
+.run-mode-brief {
+  transform-origin: top center;
+  animation: panelExpandIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.rmb-summary-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: #09090b;
+  background: var(--orange);
+  padding: 4px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.rmb-collapse-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+}
+.rmb-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 4px 0 2px;
+}
+.rmb-field {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rmb-field.span-2 { grid-column: span 2; }
+.rmb-field label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.rmb-field input,
+.rmb-field select {
+  width: 100%;
+  background: none;
+  border: none;
+  color: var(--orange-hi);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  outline: none;
+  padding: 0;
+}
+.rmb-preset-row {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.rmb-preset-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+.rmb-preset-chip.on {
+  background: var(--orange);
+  color: #09090b;
+  border-color: var(--orange);
+}
+
+/* Staggered List Entrance, Skeleton Shimmer, Shake on Error, Pulse Confirm */
+@keyframes cardRiseIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.gps-session-card {
+  animation: cardRiseIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes shimmerSlide {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.skeleton-shimmer {
+  display: inline-block;
+  width: 110px;
+  height: 14px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--surface-2) 25%, rgba(255, 85, 22, 0.22) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: shimmerSlide 1.2s infinite linear;
+  vertical-align: middle;
+}
+@keyframes veloxShake {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-6px); }
+  45% { transform: translateX(6px); }
+  68% { transform: translateX(-4px); }
+  85% { transform: translateX(3px); }
+}
+.shake-error { animation: veloxShake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97); }
+@keyframes veloxConfirmPulse {
+  0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(255, 85, 22, 0.5); }
+  50% { transform: scale(1.025); box-shadow: 0 0 0 10px rgba(255, 85, 22, 0); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(255, 85, 22, 0); }
+}
+.pulse-confirm { animation: veloxConfirmPulse 420ms cubic-bezier(0.22, 1, 0.36, 1); }
 
 /* Prominent Running Mileage Card */
 .mileage-card {

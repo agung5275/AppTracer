@@ -231,24 +231,23 @@
             <button class="run-type-pill" data-runtype="Race"><i class="ph-bold ph-trophy"></i> Race</button>
           </div>
 
-          <!-- Active Run Mode Target & Guidance Brief -->
+          <!-- Active Run Mode Interactive Workout Configurator (Opens on 1st tap when switching modes; tap active mode again to collapse) -->
           <div class="run-mode-brief" id="runModeBriefCard">
             <div class="rmb-top">
-              <div>
+              <div style="min-width:0; flex:1;">
                 <div class="rmb-zone" id="rmbZone">Z2 · AEROBIC BASE</div>
-                <div class="rmb-goal" id="rmbGoal">Bangun Kapasitas Aerobik &amp; Efisiensi Lemak</div>
+                <div class="rmb-goal" id="rmbGoal">Setingan Latihan Easy Run</div>
               </div>
-              <div class="rmb-target-box">
-                <span>TARGET</span>
-                <input type="number" id="rmbTargetKmInput" min="0.5" max="100" step="0.5" value="5">
-                <span>KM</span>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span class="rmb-summary-chip" id="rmbSummaryChip">5.0 KM</span>
+                <button type="button" class="rmb-collapse-btn" id="rmbCollapseBtn" title="Tutup Setingan"><i class="ph-bold ph-caret-up"></i></button>
               </div>
             </div>
+            <div class="rmb-config-grid" id="rmbConfigControls"></div>
             <div class="rmb-meta">
-              <span><i class="ph-bold ph-gauge"></i> Pace: <b id="rmbPaceRange">6'20" – 7'20"/km</b></span>
+              <span><i class="ph-bold ph-gauge"></i> Target: <b id="rmbPaceRange">6'20" – 7'20"/km</b></span>
               <span class="rmb-coach-pill" id="runPaceCoachBadge">Siap Lari</span>
             </div>
-            <div class="rmb-desc" id="rmbDesc">Pace santai terkontrol (masih bisa bicara kalimat penuh).</div>
           </div>
 
           <!-- Optional Quick Manual Run Box -->
@@ -278,15 +277,16 @@
             </div>
           </div>
 
-          <!-- Complete 6-Metric Running Telemetry -->
+          <!-- Complete 6-Metric Running Telemetry (Split KM Ini + Avg Total + Pace Live) -->
           <div class="run-metrics-6">
-            <div class="rm-tile"><div class="rlbl">AVG PACE</div><div class="rval" id="gpsAvgPaceVal">--'--"</div></div>
+            <div class="rm-tile rm-tile-accent"><div class="rlbl">SPLIT KM INI</div><div class="rval" id="gpsSplitPaceVal">--'--"</div></div>
+            <div class="rm-tile"><div class="rlbl">AVG TOTAL</div><div class="rval" id="gpsAvgPaceVal">--'--"</div></div>
             <div class="rm-tile"><div class="rlbl">PACE LIVE</div><div class="rval" id="gpsCurPaceVal">--'--"</div></div>
-            <div class="rm-tile"><div class="rlbl">SPEED</div><div class="rval" id="gpsSpeedVal">0.0 <span style="font-size:10px; color:var(--text-2);">km/j</span></div></div>
             <div class="rm-tile"><div class="rlbl">CADENCE</div><div class="rval" id="gpsCadenceVal">0 <span style="font-size:10px; color:var(--text-2);">spm</span></div></div>
             <div class="rm-tile"><div class="rlbl">ELEVASI</div><div class="rval" id="gpsElevVal">+0 <span style="font-size:10px; color:var(--text-2);">m</span></div></div>
             <div class="rm-tile"><div class="rlbl">KALORI</div><div class="rval" id="gpsKcalVal">0 <span style="font-size:10px; color:var(--text-2);">kcal</span></div></div>
           </div>
+          <span id="gpsSpeedVal" style="display:none;">0.0</span>
 
           <!-- Intensity Zone Gauge -->
           <div class="zone-bar-wrap">
@@ -813,7 +813,12 @@
           <span style="font-size:12px;">Auto-sync antar HP lewat akun Strava</span>
           <div class="switch" data-switch="stravaCloudAuto"></div>
         </div>
-        <button class="btn btn-orange" id="stravaCloudSyncBtn" style="display:none; padding:10px; margin-bottom:8px;"><i class="ph-bold ph-cloud-arrow-up"></i> Sync Semua Data Sekarang</button>
+        <button class="btn btn-orange" id="stravaCloudSyncBtn" style="display:flex; padding:10px; margin-bottom:8px;"><i class="ph-bold ph-cloud-arrow-up"></i> Sync Cloud via Strava</button>
+        <div style="display:flex; gap:7px; margin-bottom:7px;">
+          <button class="btn btn-outline" id="syncFileExportBtn" style="flex:1; padding:9px 10px; font-size:12px; border-color:var(--border-orange); color:var(--orange-hi);"><i class="ph-bold ph-share-network"></i> Kirim File Sync</button>
+          <button class="btn btn-outline" id="syncFileImportBtn" style="flex:1; padding:9px 10px; font-size:12px;"><i class="ph-bold ph-folder-open"></i> Impor File Sync</button>
+          <input type="file" id="syncFileInput" accept=".velox,.json,.txt" style="display:none;">
+        </div>
         <div style="display:flex; gap:7px;">
           <button class="btn btn-outline" id="syncCodeCopyBtn" style="flex:1; padding:8px 10px; font-size:12px;"><i class="ph-bold ph-copy"></i> Salin Kode Sync</button>
           <button class="btn btn-outline" id="syncCodePasteBtn" style="flex:1; padding:8px 10px; font-size:12px;"><i class="ph-bold ph-clipboard-text"></i> Tempel Kode Sync</button>
@@ -848,29 +853,25 @@
   </div>
 </div>
 
-<!-- PREMIUM ACTIVITY DETAIL SHEET (VELOX GPS & STRAVA ARCHIVE) -->
-<div class="modal-backdrop" id="runDetailModal">
-  <div class="modal-sheet" style="max-height:92dvh;">
-    <div class="modal-head">
-      <div>
+<!-- FULL-SCREEN ACTIVITY DETAIL PAGE (VELOX GPS & STRAVA ARCHIVE) -->
+<div class="modal-backdrop fullscreen-page" id="runDetailModal">
+  <div class="modal-sheet fullscreen-sheet">
+    <div class="fullscreen-head">
+      <button class="icon-btn-round" id="runDetailClose" title="Kembali"><i class="ph-bold ph-arrow-left"></i></button>
+      <div style="flex:1; min-width:0;">
         <div class="dot-font" style="font-size:10px; color:var(--orange);" id="rdEyebrow">VELOX // ACTIVITY DETAIL</div>
-        <h2 style="font-size:19px; font-weight:700;" id="rdTitle">Detail Aktivitas</h2>
-        <div style="font-size:11px; color:var(--text-2); margin-top:2px;" id="rdDateDevice">—</div>
+        <h2 style="font-size:18px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" id="rdTitle">Detail Aktivitas</h2>
+        <div style="font-size:11px; color:var(--text-2); margin-top:1px;" id="rdDateDevice">—</div>
       </div>
-      <button class="icon-btn-round" id="runDetailClose">×</button>
+      <button class="icon-btn-round danger-icon-btn" id="rdDeleteBtn" title="Hapus Aktivitas"><i class="ph-bold ph-trash"></i></button>
     </div>
 
-    <div class="stack">
-      <div class="seg full" id="rdViewSwitch">
-        <button class="on" data-rdview="2d"><i class="ph-bold ph-map-trifold"></i> Peta 2D</button>
-        <button data-rdview="3d"><i class="ph-bold ph-cube"></i> Mockup 3D</button>
-      </div>
+    <div class="fullscreen-body stack">
       <div class="detail-map-box">
         <div id="detailMapContainer"></div>
-        <div id="detail3DContainer" style="display:none; width:100%; height:100%; position:relative;"></div>
       </div>
 
-      <div class="run-hero-readout" style="padding-top:6px;">
+      <div class="run-hero-readout" style="padding-top:4px;">
         <div class="run-hero-dist" id="rdDist">0.00<span>KM</span></div>
         <div class="run-hero-time">
           <div class="tlbl">WAKTU GERAK</div>
@@ -903,12 +904,12 @@
         <div id="rdPaceChartWrap"></div>
         <div id="rdSplitsWrap"></div>
       </div>
+    </div>
 
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn btn-outline" id="rdGpxBtn" style="flex:1;"><i class="ph-bold ph-file-arrow-down"></i> GPX</button>
-        <button class="btn btn-outline" id="rdShareBtn" style="flex:1; border-color:var(--border-orange); color:var(--orange-hi);"><i class="ph-bold ph-image"></i> Bagikan Foto</button>
-        <button class="btn btn-orange" id="rdStravaBtn" style="flex:1;"><i class="ph-bold ph-arrow-square-out"></i> Strava</button>
-      </div>
+    <div class="fullscreen-footer">
+      <button class="btn btn-outline" id="rdGpxBtn" style="flex:1;"><i class="ph-bold ph-file-arrow-down"></i> GPX</button>
+      <button class="btn btn-outline" id="rdShareBtn" style="flex:1.15; border-color:var(--border-orange); color:var(--orange-hi);"><i class="ph-bold ph-image"></i> Bagikan Foto</button>
+      <button class="btn btn-orange" id="rdStravaBtn" style="flex:1.25;"><i class="ph-bold ph-arrow-square-out"></i> Strava</button>
     </div>
   </div>
 </div>
@@ -926,7 +927,6 @@
 
     <div class="share-tpl-pills" id="shareTplPills">
       <button class="share-tpl-btn active" data-tpl="solar">Solar Flare</button>
-      <button class="share-tpl-btn" data-tpl="mockup3d">Mockup 3D</button>
       <button class="share-tpl-btn" data-tpl="editorial">Editorial</button>
       <button class="share-tpl-btn" data-tpl="hud">Cyber HUD</button>
       <button class="share-tpl-btn" data-tpl="minimal">Minimal</button>

@@ -35,6 +35,7 @@ import {
   fetchStravaActivities,
   fetchStravaHistoryArchive,
   fetchStravaActivityDetail,
+  fetchStravaActivityStreams,
   fetchStravaAthleteProfile,
   updateStravaAthleteWeight,
   pullCloudSyncState,
@@ -45,7 +46,6 @@ import {
   LiveGpsTracker,
   RUN_WORKOUT_TYPES,
   evaluateRunPaceGuidance,
-  attach3DRouteViewer,
   formatDurationHMS,
   formatPaceFromSec,
   formatPaceMinKm,
@@ -835,7 +835,7 @@ function updateStravaUIStatus() {
   document.getElementById('stravaSyncNowBtn').style.display = connected ? 'flex' : 'none';
   document.getElementById('stravaImportAllBtn').style.display = connected ? 'flex' : 'none';
   const cloudBtn = document.getElementById('stravaCloudSyncBtn');
-  if (cloudBtn) cloudBtn.style.display = connected ? 'flex' : 'none';
+  if (cloudBtn) cloudBtn.style.display = 'flex';
   document.getElementById('stravaDisconnectBtn').style.display = connected ? 'block' : 'none';
   document.querySelector('[data-switch="stravaAutoUpload"]').classList.toggle('on', !!stravaSettings.autoUpload);
   const cloudSw = document.querySelector('[data-switch="stravaCloudAuto"]');
@@ -897,11 +897,80 @@ function normalizeStravaSport(rawType) {
   return s || 'Workout';
 }
 
-async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5) {
+function removeRunKmFromDailyLog(startedAtMs, distKm) {
+  if (!distKm || distKm <= 0) return;
+  const dk = keyFromDate(new Date(startedAtMs));
+  const day = dailyLogs[dk];
+  if (!day || !day.cardio || !Array.isArray(day.cardio.lari)) return;
+  const idx = day.cardio.lari.findIndex((v) => Math.abs(Number(v) - Number(distKm)) < 0.06);
+  if (idx !== -1) day.cardio.lari.splice(idx, 1);
+}
+
+function deleteGpsSessionById(gid) {
+  const idx = gpsSessions.findIndex((x) => x.id === gid);
+  if (idx === -1) return false;
+  const removed = gpsSessions[idx];
+  gpsSessions.splice(idx, 1);
+  if (removed.distanceKm > 0 && (removed.sport === 'Run' || removed.sport === 'Walk')) {
+    removeRunKmFromDailyLog(removed.startedAt, removed.distanceKm);
+  }
+  if (currentDetailSession && currentDetailSession.id === gid) {
+    closeRunDetailModal();
+    currentDetailSession = null;
+  }
+  saveState();
+  renderGpsSessions();
+  renderHomeDashboard();
+  refreshCalendarDots();
+  scheduleChartsRender();
+  showToast('✓ Aktivitas dihapus');
+  return true;
+}
+
+async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5, reconcileDeleted = true) {
   let added = 0;
+  let removed = 0;
+
+  // 2-Way Deletion Sync: remove local Strava-synced activities that were deleted on Strava
+  if (reconcileDeleted && Array.isArray(acts)) {
+    const remoteIds = new Set(acts.map((a) => String(a.id)));
+    const minRemoteMs = acts.length === 0 || acts.length < 45
+      ? 0
+      : Math.min(...acts.map((a) => new Date(a.start_date_local || a.start_date || Date.now()).getTime()));
+
+    for (let i = gpsSessions.length - 1; i >= 0; i--) {
+      const s = gpsSessions[i];
+      const sid = s && s.stravaId != null ? String(s.stravaId) : '';
+      if (!sid || sid === 'uploaded' || !/^\d+$/.test(sid)) continue;
+      if (s.startedAt >= minRemoteMs && !remoteIds.has(sid)) {
+        if (s.distanceKm > 0 && (s.sport === 'Run' || s.sport === 'Walk')) {
+          removeRunKmFromDailyLog(s.startedAt, s.distanceKm);
+        }
+        gpsSessions.splice(i, 1);
+        removed++;
+      }
+    }
+  }
+
   for (let i = 0; i < acts.length; i++) {
     const a = acts[i];
-    if (gpsSessions.find((g) => g.stravaId === a.id)) continue;
+    const existing = gpsSessions.find((g) => String(g.stravaId) === String(a.id));
+    if (existing) {
+      // Backfill missing GPS map on already-imported outdoor Strava sessions (e.g. Privacy Zone loops)
+      if ((!existing.points || existing.points.length < 2) && existing.distanceKm > 0.05 && i < fetchTopDetailsCount) {
+        const poly = a.map && (a.map.polyline || a.map.summary_polyline);
+        let recovered = decodePolyline(poly);
+        if (recovered.length < 2) {
+          const st = await fetchStravaActivityStreams(a.id, stravaSettings, saveState).catch(() => null);
+          if (st && st.points && st.points.length >= 2) {
+            recovered = st.points;
+            if (!existing.elevGain && st.elevGain > 0) existing.elevGain = st.elevGain;
+          }
+        }
+        if (recovered.length >= 2) existing.points = decimatePoints(recovered, 220);
+      }
+      continue;
+    }
     const distKm = Math.round(((a.distance || 0) / 1000) * 100) / 100;
     const durSec = a.moving_time || a.elapsed_time || 0;
     const startedAt = new Date(a.start_date_local || a.start_date || Date.now()).getTime();
@@ -912,7 +981,8 @@ async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5) {
     let avgHr = a.average_heartrate ? Math.round(a.average_heartrate) : null;
     let maxHr = a.max_heartrate ? Math.round(a.max_heartrate) : null;
     let kcal = Math.round(a.kilojoules || (distKm > 0 ? distKm * 62 : (durSec / 60) * 7));
-    let pts = decodePolyline(a.map && a.map.summary_polyline);
+    let elevGain = Math.round(a.total_elevation_gain || 0);
+    let pts = decodePolyline(a.map && (a.map.polyline || a.map.summary_polyline));
     let detailLoaded = false;
 
     if (i < fetchTopDetailsCount) {
@@ -922,7 +992,9 @@ async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5) {
         if (det.average_heartrate) avgHr = Math.round(det.average_heartrate);
         if (det.max_heartrate) maxHr = Math.round(det.max_heartrate);
         if (det.calories) kcal = Math.round(det.calories);
-        if (det.map && det.map.summary_polyline) pts = decodePolyline(det.map.summary_polyline);
+        if (det.total_elevation_gain) elevGain = Math.round(det.total_elevation_gain);
+        const detPoly = det.map && (det.map.polyline || det.map.summary_polyline);
+        if (detPoly) pts = decodePolyline(detPoly);
         if (Array.isArray(det.splits_metric)) {
           splits = det.splits_metric.map((sp) => ({
             km: sp.split,
@@ -933,6 +1005,15 @@ async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5) {
         }
         detailLoaded = true;
       } catch (_) {}
+    }
+
+    // Privacy Zone / Short Loop Fallback: fetch raw GPS latlng stream if polyline was blanked
+    if (pts.length < 2 && distKm > 0.05 && !a.trainer && i < fetchTopDetailsCount + 3) {
+      const streamRes = await fetchStravaActivityStreams(a.id, stravaSettings, saveState).catch(() => null);
+      if (streamRes && streamRes.points && streamRes.points.length >= 2) {
+        pts = streamRes.points;
+        if (!elevGain && streamRes.elevGain > 0) elevGain = streamRes.elevGain;
+      }
     }
 
     gpsSessions.push({
@@ -950,12 +1031,12 @@ async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5) {
       avgPaceSec: distKm > 0.05 ? Math.round(durSec / distKm) : 0,
       avgSpeedKmh: durSec > 0 ? Math.round((distKm / (durSec / 3600)) * 10) / 10 : 0,
       cadence: a.average_cadence ? Math.round(a.average_cadence * 2) : 0,
-      elevGain: Math.round(a.total_elevation_gain || 0),
+      elevGain,
       kcal,
       avgHr,
       maxHr,
       splits,
-      points: decimatePoints(pts, 200)
+      points: decimatePoints(pts, 220)
     });
 
     if (distKm > 0 && (sport === 'Run' || sport === 'Walk')) {
@@ -964,10 +1045,9 @@ async function importStravaActivityBatch(acts, fetchTopDetailsCount = 5) {
     added++;
   }
   gpsSessions.sort((a, b) => b.startedAt - a.startedAt);
-  // Keep archive fast & bounded (up to 250 sessions)
   if (gpsSessions.length > 250) gpsSessions = gpsSessions.slice(0, 250);
   saveState(); renderGpsSessions(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
-  return added;
+  return { added, removed };
 }
 
 function applyMergedVeloxState(merged) {
@@ -1066,7 +1146,15 @@ async function handleCloudSyncBridge(silent = false) {
     await pushCloudSyncState(merged, stravaSettings, saveState);
     if (!silent) showToast('✓ Semua data (Latihan, Tinggi, Berat, Jadwal) sinkron antar HP!');
   } catch (err) {
-    if (!silent) showToast(err.message || 'Gagal Cloud Sync — pastikan koneksi aktif atau gunakan Salin Kode Sync.');
+    if (!silent) {
+      if (cloudBtn) { cloudBtn.classList.remove('shake-error'); void cloudBtn.offsetWidth; cloudBtn.classList.add('shake-error'); }
+      const exportBtn = document.getElementById('syncFileExportBtn');
+      if (exportBtn) { exportBtn.classList.remove('pulse-confirm'); void exportBtn.offsetWidth; exportBtn.classList.add('pulse-confirm'); }
+      const msg = String(err.message || '');
+      showToast(/404/.test(msg)
+        ? 'Cloud belum aktif di server — klik "Kirim File Sync" di bawah (via WhatsApp / QuickShare)!'
+        : (msg || 'Gagal Cloud Sync — gunakan Kirim File Sync di bawah.'));
+    }
   } finally {
     if (cloudBtn && !silent) {
       cloudBtn.disabled = false;
@@ -1078,11 +1166,14 @@ async function handleCloudSyncBridge(silent = false) {
 async function handleSyncFromStrava() {
   if (!stravaSettings.accessToken) { openStravaModal(); return; }
   try {
-    showToast('Menarik aktivitas terbaru Strava…');
-    const acts = await fetchStravaActivities(stravaSettings, saveState, 25, 1);
-    const added = await importStravaActivityBatch(acts, 5);
+    showToast('Menyinkronkan aktivitas & cek hapus Strava…');
+    const acts = await fetchStravaActivities(stravaSettings, saveState, 50, 1);
+    const { added, removed } = await importStravaActivityBatch(acts, 6, true);
     if (stravaSettings.autoCloudSync !== false) await handleCloudSyncBridge(true);
-    showToast(added > 0 ? `✓ ${added} aktivitas & data terbaru disinkronkan` : 'Semua aktivitas & data sudah sinkron');
+    if (added > 0 && removed > 0) showToast(`✓ +${added} aktivitas baru & ${removed} aktivitas terhapus disinkronkan`);
+    else if (added > 0) showToast(`✓ ${added} aktivitas terbaru disinkronkan`);
+    else if (removed > 0) showToast(`✓ ${removed} aktivitas yang dihapus di Strava ikut dibersihkan`);
+    else showToast('✓ Semua aktivitas & peta Strava sudah sinkron');
   } catch (err) {
     showToast(err.message || 'Gagal sync Strava');
   }
@@ -1095,9 +1186,11 @@ async function handleImportFullStravaArchive() {
     const acts = await fetchStravaHistoryArchive(stravaSettings, saveState, 4, (page, count) => {
       showToast(`Mengunduh arsip Strava hal. ${page} (${count} aktivitas)…`);
     });
-    const added = await importStravaActivityBatch(acts, 3);
+    const { added, removed } = await importStravaActivityBatch(acts, 5, true);
     closeStravaModal();
-    showToast(added > 0 ? `✓ ${added} riwayat olahraga Strava berhasil diimpor!` : `Arsip lengkap (${acts.length} aktivitas sudah ada di Velox)`);
+    showToast(added > 0 || removed > 0
+      ? `✓ Arsip sinkron (+${added} masuk${removed > 0 ? `, -${removed} dihapus` : ''})`
+      : `Arsip lengkap (${acts.length} aktivitas sudah sinkron)`);
   } catch (err) {
     showToast(err.message || 'Gagal mengimpor riwayat lama Strava');
   }
@@ -1108,22 +1201,73 @@ document.getElementById('stravaPullBtn').addEventListener('click', handleSyncFro
 document.getElementById('stravaImportAllBtn').addEventListener('click', handleImportFullStravaArchive);
 document.getElementById('stravaArchiveBtn').addEventListener('click', handleImportFullStravaArchive);
 document.getElementById('stravaCloudSyncBtn').addEventListener('click', () => handleCloudSyncBridge(false));
+async function buildCurrentSyncCode() {
+  const compactSessions = gpsSessions.slice(0, 80).map((s) => ({
+    ...s,
+    points: Array.isArray(s.points) ? s.points.filter((_, idx) => idx % Math.max(1, Math.ceil(s.points.length / 60)) === 0) : []
+  }));
+  const payload = {
+    dailyLogs, workoutSessions, exerciseHistory, exerciseTargets, cardioTargets,
+    cardioSettings, appSettings, weekPlan: weekPlan.map((w) => ({ day: w.day, plan: w.plan })),
+    schedule, gpsSessions: compactSessions, updatedAt: lastUpdatedAt
+  };
+  return await encodeCompactSyncCode(payload);
+}
+
+const syncFileExportBtnEl = document.getElementById('syncFileExportBtn');
+if (syncFileExportBtnEl) {
+  syncFileExportBtnEl.addEventListener('click', async () => {
+    const orig = syncFileExportBtnEl.innerHTML;
+    syncFileExportBtnEl.disabled = true;
+    syncFileExportBtnEl.innerHTML = '<i class="ph-bold ph-arrows-clockwise"></i> Menyiapkan…';
+    try {
+      const code = await buildCurrentSyncCode();
+      const dateStamp = keyFromDate(new Date());
+      await exportTextFileNative(`velox-sync-${dateStamp}.velox`, code, 'text/plain');
+      showToast('✓ Bagikan file .velox ke HP kedua lalu klik Impor File Sync!');
+    } catch (err) {
+      showToast('Gagal membuat file sync: ' + (err.message || 'error'));
+    } finally {
+      syncFileExportBtnEl.disabled = false;
+      syncFileExportBtnEl.innerHTML = orig;
+    }
+  });
+}
+
+const syncFileImportBtnEl = document.getElementById('syncFileImportBtn');
+const syncFileInputEl = document.getElementById('syncFileInput');
+if (syncFileImportBtnEl && syncFileInputEl) {
+  syncFileImportBtnEl.addEventListener('click', () => syncFileInputEl.click());
+  syncFileInputEl.addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const raw = String(reader.result || '').trim();
+        const remote = raw.startsWith('{') ? JSON.parse(raw) : await decodeCompactSyncCode(raw);
+        const merged = mergeVeloxSnapshots({ ...fullStateObject(), updatedAt: lastUpdatedAt }, remote);
+        applyMergedVeloxState(merged);
+        syncFileImportBtnEl.classList.add('pulse-confirm');
+        showToast('✓ File Sync berhasil digabungkan ke HP ini!');
+      } catch (err) {
+        syncFileImportBtnEl.classList.add('shake-error');
+        showToast('File Sync tidak valid: ' + (err.message || 'error'));
+      } finally {
+        e.target.value = '';
+      }
+    };
+    reader.readAsText(f);
+  });
+}
+
 document.getElementById('syncCodeCopyBtn').addEventListener('click', async () => {
   const btn = document.getElementById('syncCodeCopyBtn');
   const orig = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = '<i class="ph-bold ph-arrows-clockwise"></i> Mengompres…';
   try {
-    const compactSessions = gpsSessions.slice(0, 60).map((s) => ({
-      ...s,
-      points: Array.isArray(s.points) ? s.points.filter((_, idx) => idx % Math.max(1, Math.ceil(s.points.length / 40)) === 0) : []
-    }));
-    const payload = {
-      dailyLogs, workoutSessions, exerciseHistory, exerciseTargets, cardioTargets,
-      cardioSettings, appSettings, weekPlan: weekPlan.map((w) => ({ day: w.day, plan: w.plan })),
-      schedule, gpsSessions: compactSessions, updatedAt: lastUpdatedAt
-    };
-    const code = await encodeCompactSyncCode(payload);
+    const code = await buildCurrentSyncCode();
     let copied = false;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       try { await navigator.clipboard.writeText(code); copied = true; } catch (_) {}
@@ -1252,32 +1396,214 @@ document.getElementById('manRunSaveBtn').addEventListener('click', () => {
   showToast(`✓ Lari ${km} km dicatat`);
 });
 
-function getRunModeTargetKm(runType) {
-  const custom = appSettings.runModeTargets && Number(appSettings.runModeTargets[runType]);
-  if (custom > 0) return custom;
-  const cfg = RUN_WORKOUT_TYPES[runType] || RUN_WORKOUT_TYPES['Easy Run'];
-  return cfg.targetKm || 5;
+const DEFAULT_WORKOUT_CONFIGS = {
+  'Easy Run': { targetKm: 5, paceMax: '7:00' },
+  'Tempo': { warmupKm: 1, tempoKm: 3, cooldownKm: 1, targetPace: '5:40' },
+  'Interval': { reps: 6, workMeters: 400, restSec: 90, warmupKm: 1, targetPace: '5:00' },
+  'Long Run': { targetKm: 12, targetPace: '6:45', drinkMin: 20 },
+  'Recovery': { targetKm: 3.5, paceMax: '7:45' },
+  'Race': { preset: '5K', targetKm: 5, goalMin: 30 }
+};
+
+function parsePaceTextToSec(str, fallbackSec = 360) {
+  const m = String(str || '').trim().match(/^(\d{1,2})[:'](\d{1,2})/);
+  if (!m) return fallbackSec;
+  return Math.max(120, Math.min(1200, parseInt(m[1], 10) * 60 + parseInt(m[2], 10)));
 }
 
-function updateRunModeBrief(runType) {
+function getWorkoutConfig(rt) {
+  const base = DEFAULT_WORKOUT_CONFIGS[rt] || DEFAULT_WORKOUT_CONFIGS['Easy Run'];
+  const savedCfg = (appSettings.workoutConfigs && appSettings.workoutConfigs[rt]) || {};
+  return { ...base, ...savedCfg };
+}
+
+function saveWorkoutConfigField(rt, field, val) {
+  if (!appSettings.workoutConfigs) appSettings.workoutConfigs = {};
+  appSettings.workoutConfigs[rt] = { ...getWorkoutConfig(rt), [field]: val };
+  saveState();
+}
+
+function getRunModeTargetKm(runType) {
+  const rt = runType || 'Easy Run';
+  const wc = getWorkoutConfig(rt);
+  if (rt === 'Tempo') {
+    return Math.round(((Number(wc.warmupKm) || 0) + (Number(wc.tempoKm) || 3) + (Number(wc.cooldownKm) || 0)) * 100) / 100;
+  }
+  if (rt === 'Interval') {
+    const workKm = ((Number(wc.reps) || 6) * (Number(wc.workMeters) || 400)) / 1000;
+    const restKm = ((Number(wc.reps) || 6) * ((Number(wc.restSec) || 90) / 60) * 0.14);
+    return Math.round(((Number(wc.warmupKm) || 1) + workKm + restKm) * 10) / 10;
+  }
+  return Math.max(0.5, Number(wc.targetKm) || 5);
+}
+
+function summarizeWorkoutConfig(rt, wc) {
+  if (rt === 'Interval') return `${wc.reps}×${wc.workMeters}m · Rest ${wc.restSec}d`;
+  if (rt === 'Tempo') return `${wc.warmupKm}k WU + ${wc.tempoKm}k Tempo + ${wc.cooldownKm}k CD`;
+  if (rt === 'Long Run') return `${wc.targetKm} KM · Minum/${wc.drinkMin}m`;
+  if (rt === 'Race') {
+    const reqSec = Math.round(((Number(wc.goalMin) || 30) * 60) / Math.max(0.5, Number(wc.targetKm) || 5));
+    return `${wc.preset || wc.targetKm + 'K'} · ${wc.goalMin}m (${formatPaceFromSec(reqSec)}/km)`;
+  }
+  return `${wc.targetKm} KM`;
+}
+
+function renderWorkoutConfigForm(rt) {
+  const box = document.getElementById('rmbConfigControls');
+  if (!box) return;
+  const wc = getWorkoutConfig(rt);
+  if (rt === 'Interval') {
+    box.innerHTML = `
+      <div class="rmb-field"><label>Repetisi (Set)</label><input type="number" data-wfield="reps" min="1" max="30" step="1" value="${wc.reps}"></div>
+      <div class="rmb-field"><label>Jarak Kerja</label>
+        <select data-wfield="workMeters">
+          ${[200, 400, 600, 800, 1000, 1200, 1600].map((m) => `<option value="${m}"${Number(wc.workMeters) === m ? ' selected' : ''}>${m >= 1000 ? (m / 1000) + ' km (' + m + 'm)' : m + ' meter'}</option>`).join('')}
+        </select>
+      </div>
+      <div class="rmb-field"><label>Istirahat / Jog</label>
+        <select data-wfield="restSec">
+          ${[30, 45, 60, 90, 120, 180].map((s) => `<option value="${s}"${Number(wc.restSec) === s ? ' selected' : ''}>${s} detik</option>`).join('')}
+        </select>
+      </div>
+      <div class="rmb-field"><label>Target Pace Kerja</label><input type="text" data-wfield="targetPace" placeholder="5:00" value="${esc(wc.targetPace)}"></div>`;
+  } else if (rt === 'Tempo') {
+    box.innerHTML = `
+      <div class="rmb-field"><label>Warmup (KM)</label><input type="number" data-wfield="warmupKm" min="0" max="10" step="0.5" value="${wc.warmupKm}"></div>
+      <div class="rmb-field"><label>Inti Tempo (KM)</label><input type="number" data-wfield="tempoKm" min="0.5" max="30" step="0.5" value="${wc.tempoKm}"></div>
+      <div class="rmb-field"><label>Cooldown (KM)</label><input type="number" data-wfield="cooldownKm" min="0" max="10" step="0.5" value="${wc.cooldownKm}"></div>
+      <div class="rmb-field"><label>Pace Tempo (/km)</label><input type="text" data-wfield="targetPace" placeholder="5:40" value="${esc(wc.targetPace)}"></div>`;
+  } else if (rt === 'Long Run') {
+    box.innerHTML = `
+      <div class="rmb-field"><label>Target Jarak (KM)</label><input type="number" data-wfield="targetKm" min="3" max="100" step="0.5" value="${wc.targetKm}"></div>
+      <div class="rmb-field"><label>Target Pace (/km)</label><input type="text" data-wfield="targetPace" placeholder="6:45" value="${esc(wc.targetPace)}"></div>
+      <div class="rmb-field span-2"><label>Alarm Hidrasi / Gel</label>
+        <select data-wfield="drinkMin">
+          ${[15, 20, 25, 30, 45].map((m) => `<option value="${m}"${Number(wc.drinkMin) === m ? ' selected' : ''}>Ingatkan minum setiap ${m} menit</option>`).join('')}
+        </select>
+      </div>`;
+  } else if (rt === 'Race') {
+    const presets = [
+      { label: '5K', km: 5 },
+      { label: '10K', km: 10 },
+      { label: 'HM 21.1K', km: 21.1 },
+      { label: 'FM 42.2K', km: 42.2 }
+    ];
+    box.innerHTML = `
+      <div class="rmb-field span-2">
+        <label>Kategori Lomba / Time Trial</label>
+        <div class="rmb-preset-row">
+          ${presets.map((p) => `<button type="button" class="rmb-preset-chip${Number(wc.targetKm) === p.km ? ' on' : ''}" data-racekm="${p.km}" data-racelbl="${p.label}">${p.label}</button>`).join('')}
+        </div>
+      </div>
+      <div class="rmb-field"><label>Jarak (KM)</label><input type="number" data-wfield="targetKm" min="1" max="100" step="0.1" value="${wc.targetKm}"></div>
+      <div class="rmb-field"><label>Target Finish (Menit)</label><input type="number" data-wfield="goalMin" min="5" max="600" step="1" value="${wc.goalMin}"></div>`;
+  } else {
+    const lbl = rt === 'Recovery' ? 'Pace Maks (Santai)' : 'Target Pace Santai';
+    box.innerHTML = `
+      <div class="rmb-field"><label>Target Jarak (KM)</label><input type="number" data-wfield="targetKm" min="0.5" max="50" step="0.5" value="${wc.targetKm}"></div>
+      <div class="rmb-field"><label>${lbl} (/km)</label><input type="text" data-wfield="paceMax" placeholder="7:00" value="${esc(wc.paceMax)}"></div>`;
+  }
+}
+
+let lastWorkoutPhaseKey = '';
+let lastDrinkAlertBucket = 0;
+
+function evaluateLiveStructuredWorkout(rt, st, avgPaceSec) {
+  const wc = getWorkoutConfig(rt);
+  const curP = st.currentSplitPaceSec || st.currentPaceSec || avgPaceSec;
+  if (rt === 'Interval') {
+    const wuKm = Number(wc.warmupKm) || 1;
+    if (st.distanceKm < wuKm) {
+      return { status: 'on', label: `WARMUP · ${(wuKm - st.distanceKm).toFixed(2)} km lagi sebelum Set 1` };
+    }
+    const workKm = Math.max(0.1, (Number(wc.workMeters) || 400) / 1000);
+    const restKmEst = Math.max(0.05, ((Number(wc.restSec) || 90) / 60) * 0.14);
+    const cycleKm = workKm + restKmEst;
+    const activeKm = st.distanceKm - wuKm;
+    const repIdx = Math.floor(activeKm / cycleKm) + 1;
+    const totalReps = Number(wc.reps) || 6;
+    if (repIdx > totalReps) {
+      return { status: 'on', label: `COOLDOWN · Semua ${totalReps}×${wc.workMeters}m selesai!` };
+    }
+    const inCycleKm = activeKm - (repIdx - 1) * cycleKm;
+    const isWork = inCycleKm < workKm;
+    const phaseKey = `int_${repIdx}_${isWork ? 'W' : 'R'}`;
+    if (lastWorkoutPhaseKey && lastWorkoutPhaseKey !== phaseKey) {
+      hapticTap('heavy');
+      showToast(isWork ? `⚡ SET ${repIdx}/${totalReps}: PUSH ${wc.workMeters}m @ ${wc.targetPace}/km!` : `😮‍💨 RECOVERY ${wc.restSec} detik — jog santai`);
+    }
+    lastWorkoutPhaseKey = phaseKey;
+    if (isWork) {
+      const remM = Math.max(0, Math.round((workKm - inCycleKm) * 1000));
+      return { status: 'fast', label: `⚡ SET ${repIdx}/${totalReps} KERJA · sisa ${remM}m (Target ${wc.targetPace}/km)` };
+    }
+    const remRestSec = Math.max(5, Math.round(((cycleKm - inCycleKm) / restKmEst) * (Number(wc.restSec) || 90)));
+    return { status: 'on', label: `😮‍💨 SET ${repIdx}/${totalReps} JOG REST · ~${remRestSec}d` };
+  }
+  if (rt === 'Tempo') {
+    const wu = Number(wc.warmupKm) || 1;
+    const tp = Number(wc.tempoKm) || 3;
+    if (st.distanceKm < wu) return { status: 'on', label: `WARMUP · ${(wu - st.distanceKm).toFixed(2)} km menuju zona Tempo` };
+    if (st.distanceKm < wu + tp) {
+      const targetSec = parsePaceTextToSec(wc.targetPace, 340);
+      const diff = curP ? curP - targetSec : 0;
+      const status = Math.abs(diff) <= 15 ? 'on' : (diff < 0 ? 'fast' : 'slow');
+      return { status, label: `🔥 INTI TEMPO (${(wu + tp - st.distanceKm).toFixed(2)} km lagi) · Target ${wc.targetPace}/km` };
+    }
+    return { status: 'on', label: '🧊 COOLDOWN · Turunkan detak jantung perlahan' };
+  }
+  if (rt === 'Long Run') {
+    const drinkMin = Math.max(10, Number(wc.drinkMin) || 20);
+    const bucket = Math.floor((st.durationSec / 60) / drinkMin);
+    if (bucket > 0 && bucket !== lastDrinkAlertBucket) {
+      lastDrinkAlertBucket = bucket;
+      hapticTap('medium');
+      showToast(`💧 Pengingat Long Run (${bucket * drinkMin} mnt): Minum air / elektrolit!`);
+    }
+    return { status: 'on', label: `LONG RUN · Target ${wc.targetPace}/km · Minum tiap ${drinkMin}m` };
+  }
+  if (rt === 'Race') {
+    const goalSec = (Number(wc.goalMin) || 30) * 60;
+    const reqPace = goalSec / Math.max(0.5, Number(wc.targetKm) || 5);
+    if (st.distanceKm > 0.05) {
+      const expectedSecAtNow = st.distanceKm * reqPace;
+      const deltaSec = Math.round(expectedSecAtNow - st.durationSec);
+      return deltaSec >= 0
+        ? { status: 'on', label: `🏆 +${deltaSec}d LEBIH CEPAT dari target ${wc.goalMin} mnt` }
+        : { status: 'slow', label: `⏱ ${Math.abs(deltaSec)}d DI BELAKANG target (${formatPaceFromSec(reqPace)}/km)` };
+    }
+    return { status: 'on', label: `🏆 Target Pace Lomba: ${formatPaceFromSec(reqPace)}/km` };
+  }
+  return evaluateRunPaceGuidance(rt, curP);
+}
+
+function updateRunModeBrief(runType, rerenderInputs = true) {
   const rt = runType || (gpsTracker ? gpsTracker.runType : 'Easy Run') || 'Easy Run';
   const cfg = RUN_WORKOUT_TYPES[rt] || RUN_WORKOUT_TYPES['Easy Run'];
+  const wc = getWorkoutConfig(rt);
   const targetKm = getRunModeTargetKm(rt);
 
   const zEl = document.getElementById('rmbZone');
   const gEl = document.getElementById('rmbGoal');
-  const tIn = document.getElementById('rmbTargetKmInput');
+  const sumEl = document.getElementById('rmbSummaryChip');
   const pEl = document.getElementById('rmbPaceRange');
-  const dEl = document.getElementById('rmbDesc');
   const lbl = document.getElementById('gpsTargetRunLbl');
   const coachBadge = document.getElementById('runPaceCoachBadge');
 
   if (zEl) zEl.textContent = cfg.targetZone.toUpperCase();
-  if (gEl) gEl.textContent = cfg.goalTitle;
-  if (tIn && document.activeElement !== tIn) tIn.value = String(targetKm);
-  if (pEl) pEl.textContent = cfg.paceLabel;
-  if (dEl) dEl.textContent = cfg.targetDesc;
-  if (lbl) lbl.textContent = `Target: ${targetKm} km`;
+  if (gEl) gEl.textContent = `Setingan ${rt}`;
+  if (sumEl) sumEl.textContent = summarizeWorkoutConfig(rt, wc);
+  if (rerenderInputs) renderWorkoutConfigForm(rt);
+
+  let paceInfo = cfg.paceLabel;
+  if (rt === 'Interval' || rt === 'Tempo' || rt === 'Long Run') paceInfo = `${wc.targetPace}/km`;
+  else if (rt === 'Race') {
+    const reqSec = Math.round(((Number(wc.goalMin) || 30) * 60) / Math.max(0.5, Number(wc.targetKm) || 5));
+    paceInfo = `${formatPaceFromSec(reqSec)}/km`;
+  } else if (wc.paceMax) paceInfo = `≤ ${wc.paceMax}/km`;
+
+  if (pEl) pEl.textContent = paceInfo;
+  if (lbl) lbl.textContent = `Target: ${summarizeWorkoutConfig(rt, wc)}`;
   if (coachBadge && (!gpsTracker || gpsTracker.state === 'idle')) {
     coachBadge.className = 'rmb-coach-pill';
     coachBadge.textContent = cfg.coachCue;
@@ -1299,6 +1625,9 @@ function initGpsModule() {
       document.getElementById('gpsTimerVal').textContent = formatDurationHMS(st.durationSec);
 
       const avgPaceSec = st.distanceKm > 0.03 ? st.durationSec / st.distanceKm : 0;
+      const splitPaceSec = st.currentSplitPaceSec || st.currentPaceSec || avgPaceSec;
+      const splitPaceEl = document.getElementById('gpsSplitPaceVal');
+      if (splitPaceEl) splitPaceEl.textContent = formatPaceFromSec(splitPaceSec);
       document.getElementById('gpsAvgPaceVal').textContent = formatPaceFromSec(avgPaceSec);
       document.getElementById('gpsCurPaceVal').textContent = formatPaceFromSec(st.currentPaceSec);
       document.getElementById('gpsSpeedVal').innerHTML = `${(st.speedKmh || 0).toFixed(1)} <span style="font-size:10px; color:var(--text-2);">km/j</span>`;
@@ -1321,7 +1650,7 @@ function initGpsModule() {
       const coachBadge = document.getElementById('runPaceCoachBadge');
       if (coachBadge) {
         if (st.state === 'running') {
-          const g = evaluateRunPaceGuidance(st.runType, st.currentPaceSec || avgPaceSec);
+          const g = evaluateLiveStructuredWorkout(st.runType, st, avgPaceSec);
           coachBadge.className = `rmb-coach-pill${g.status !== 'idle' ? ' ' + g.status : ''}`;
           coachBadge.textContent = g.label;
         } else if (st.state === 'paused') {
@@ -1346,16 +1675,37 @@ makeExclusive(document.getElementById('gpsSportSwitch'), (sport) => {
   if (briefWrap) briefWrap.style.display = 'none';
 });
 
-const rmbTargetEl = document.getElementById('rmbTargetKmInput');
-if (rmbTargetEl) {
-  rmbTargetEl.addEventListener('input', (e) => {
-    const val = parseFloat(e.target.value);
-    if (!val || val <= 0) return;
+const rmbConfigControlsEl = document.getElementById('rmbConfigControls');
+if (rmbConfigControlsEl) {
+  rmbConfigControlsEl.addEventListener('input', (e) => {
+    const el = e.target.closest('[data-wfield]');
+    if (!el) return;
     const rt = (gpsTracker && gpsTracker.runType) || 'Easy Run';
-    if (!appSettings.runModeTargets) appSettings.runModeTargets = {};
-    appSettings.runModeTargets[rt] = val;
-    updateRunModeBrief(rt);
-    saveState();
+    const field = el.dataset.wfield;
+    const val = el.type === 'number' || el.tagName === 'SELECT' ? (parseFloat(el.value) || 0) : el.value;
+    saveWorkoutConfigField(rt, field, val);
+    updateRunModeBrief(rt, false);
+  });
+  rmbConfigControlsEl.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-racekm]');
+    if (!chip) return;
+    hapticTap('light');
+    const km = parseFloat(chip.dataset.racekm) || 5;
+    const lbl = chip.dataset.racelbl || '5K';
+    const defaultMin = km <= 5 ? 30 : km <= 10 ? 60 : km <= 22 ? 130 : 270;
+    saveWorkoutConfigField('Race', 'targetKm', km);
+    saveWorkoutConfigField('Race', 'preset', lbl);
+    saveWorkoutConfigField('Race', 'goalMin', defaultMin);
+    updateRunModeBrief('Race', true);
+  });
+}
+
+const rmbCollapseBtnEl = document.getElementById('rmbCollapseBtn');
+if (rmbCollapseBtnEl) {
+  rmbCollapseBtnEl.addEventListener('click', () => {
+    hapticTap('light');
+    const briefWrap = document.getElementById('runModeBriefCard');
+    if (briefWrap) briefWrap.style.display = 'none';
   });
 }
 
@@ -1370,17 +1720,21 @@ if (runTypePillsEl) {
     const wasActive = btn.classList.contains('active');
     const rt = btn.dataset.runtype || 'Easy Run';
     if (wasActive) {
+      // Tap 2 on the already-active mode toggles the workout settings panel open/closed
       if (briefWrap) {
         const isOpen = briefWrap.style.display === 'flex';
         briefWrap.style.display = isOpen ? 'none' : 'flex';
       }
       return;
     }
+    // Tap 1 on a different mode switches mode AND immediately opens its workout settings!
     runTypePillsEl.querySelectorAll('.run-type-pill').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     if (gpsTracker) gpsTracker.runType = rt;
-    updateRunModeBrief(rt);
-    if (briefWrap) briefWrap.style.display = 'none';
+    lastWorkoutPhaseKey = '';
+    lastDrinkAlertBucket = 0;
+    updateRunModeBrief(rt, true);
+    if (briefWrap) briefWrap.style.display = 'flex';
   });
 }
 
@@ -1456,14 +1810,14 @@ function renderGpsSessions() {
     </div>`;
     return;
   }
-  wrap.innerHTML = filtered.map((s) => {
+  wrap.innerHTML = filtered.map((s, idx) => {
     const dt = new Date(s.startedAt);
     const dateTxt = `${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]} ${dt.getFullYear()} · ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
     const pace = s.distanceKm > 0.05 ? `${formatPaceMinKm(s.distanceKm, s.durationSec)}/km` : (s.rawSport || s.sport);
     const hrBadge = s.avgHr ? ` · ♥ ${s.avgHr}` : '';
     const distPart = s.distanceKm > 0 ? `${(s.distanceKm || 0).toFixed(2)} km · ` : '';
 
-    return `<div class="gps-session-card perf-card" data-gid="${esc(s.id)}">
+    return `<div class="gps-session-card perf-card" data-gid="${esc(s.id)}" style="animation-delay:${Math.min(idx, 6) * 40}ms">
       <div class="gps-session-main">
         ${renderRouteSvgThumbnail(s.points)}
         <div class="gps-session-info">
@@ -1479,6 +1833,7 @@ function renderGpsSessions() {
         <button class="mini-pill-btn" data-gact="detail" data-gid="${esc(s.id)}"><i class="ph-bold ph-chart-line-up"></i> Detail &amp; Split</button>
         <button class="mini-pill-btn ${s.stravaSynced ? 'synced' : 'strava'}" data-gact="strava" data-gid="${esc(s.id)}">${s.stravaSynced ? '<i class="ph-bold ph-check"></i> Strava' : '<i class="ph-bold ph-upload-simple"></i> Strava'}</button>
         <button class="mini-pill-btn" data-gact="gpx" data-gid="${esc(s.id)}"><i class="ph-bold ph-file-arrow-down"></i> GPX</button>
+        <button class="mini-pill-btn" data-gact="delete" data-gid="${esc(s.id)}" title="Hapus Aktivitas" style="color:#ff6b6b;"><i class="ph-bold ph-trash"></i></button>
       </div>
     </div>`;
   }).join('');
@@ -1522,66 +1877,53 @@ function populateRunDetailModal(s) {
   }
 }
 
-let currentDetailView = '2d';
-function switchRunDetailMapView(mode) {
-  currentDetailView = mode || '2d';
-  const sw = document.getElementById('rdViewSwitch');
-  if (sw) sw.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.rdview === currentDetailView));
-  const m2d = document.getElementById('detailMapContainer');
-  const m3d = document.getElementById('detail3DContainer');
-  if (m2d) m2d.style.display = currentDetailView === '2d' ? 'block' : 'none';
-  if (m3d) m3d.style.display = currentDetailView === '3d' ? 'block' : 'none';
-  if (!currentDetailSession) return;
-  if (currentDetailView === '3d') {
-    attach3DRouteViewer('detail3DContainer', currentDetailSession.points || [], { isLight: appSettings.theme === 'light' });
-  } else {
-    setTimeout(() => renderDetailRouteMap('detailMapContainer', currentDetailSession.points || []), 80);
-  }
-}
-const rdViewSwitchEl = document.getElementById('rdViewSwitch');
-if (rdViewSwitchEl) {
-  rdViewSwitchEl.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-rdview]');
-    if (!btn) return;
-    hapticTap('light');
-    switchRunDetailMapView(btn.dataset.rdview);
-  });
-}
-
 async function openRunDetailModal(sess) {
   currentDetailSession = sess;
   hapticTap('light');
   populateRunDetailModal(sess);
-  document.getElementById('rdSplitStatus').textContent = '';
+  document.getElementById('rdSplitStatus').innerHTML = '';
   document.getElementById('runDetailModal').classList.add('show');
-  switchRunDetailMapView(currentDetailView);
+  setTimeout(() => renderDetailRouteMap('detailMapContainer', sess.points || []), 70);
 
-  // Lazy-fetch detailed splits, device name, calories, and full HR from Strava on first open
-  if (sess.stravaId && sess.stravaId !== 'uploaded' && !sess.detailLoaded && stravaSettings.accessToken) {
-    document.getElementById('rdSplitStatus').textContent = 'Memuat split Strava…';
+  const needsStravaDetail = sess.stravaId && sess.stravaId !== 'uploaded' && !sess.detailLoaded && stravaSettings.accessToken;
+  const needsStravaMapRecovery = sess.stravaId && sess.stravaId !== 'uploaded' && (!sess.points || sess.points.length < 2) && sess.distanceKm > 0.05 && stravaSettings.accessToken;
+
+  if (needsStravaDetail || needsStravaMapRecovery) {
+    document.getElementById('rdSplitStatus').innerHTML = '<span class="skeleton-shimmer" title="Memuat rute & split Strava…"></span>';
     try {
-      const det = await fetchStravaActivityDetail(sess.stravaId, stravaSettings, saveState);
-      if (det.device_name) sess.source = det.device_name;
-      if (det.average_heartrate) sess.avgHr = Math.round(det.average_heartrate);
-      if (det.max_heartrate) sess.maxHr = Math.round(det.max_heartrate);
-      if (det.calories) sess.kcal = Math.round(det.calories);
-      if (det.map && det.map.summary_polyline && (!sess.points || sess.points.length < 2)) {
-        sess.points = decimatePoints(decodePolyline(det.map.summary_polyline), 220);
+      if (needsStravaDetail) {
+        const det = await fetchStravaActivityDetail(sess.stravaId, stravaSettings, saveState);
+        if (det.device_name) sess.source = det.device_name;
+        if (det.average_heartrate) sess.avgHr = Math.round(det.average_heartrate);
+        if (det.max_heartrate) sess.maxHr = Math.round(det.max_heartrate);
+        if (det.calories) sess.kcal = Math.round(det.calories);
+        if (det.total_elevation_gain) sess.elevGain = Math.round(det.total_elevation_gain);
+        const detPoly = det.map && (det.map.polyline || det.map.summary_polyline);
+        if (detPoly && (!sess.points || sess.points.length < 2)) {
+          sess.points = decimatePoints(decodePolyline(detPoly), 220);
+        }
+        if (Array.isArray(det.splits_metric)) {
+          sess.splits = det.splits_metric.map((sp) => ({
+            km: sp.split,
+            timeSec: sp.moving_time || sp.elapsed_time || 0,
+            paceSec: sp.distance > 100 ? Math.round(((sp.moving_time || sp.elapsed_time) / (sp.distance / 1000))) : 0,
+            elevDelta: sp.elevation_difference || 0
+          }));
+        }
+        sess.detailLoaded = true;
       }
-      if (Array.isArray(det.splits_metric)) {
-        sess.splits = det.splits_metric.map((sp) => ({
-          km: sp.split,
-          timeSec: sp.moving_time || sp.elapsed_time || 0,
-          paceSec: sp.distance > 100 ? Math.round(((sp.moving_time || sp.elapsed_time) / (sp.distance / 1000))) : 0,
-          elevDelta: sp.elevation_difference || 0
-        }));
+      if ((!sess.points || sess.points.length < 2) && sess.distanceKm > 0.05) {
+        const streamRes = await fetchStravaActivityStreams(sess.stravaId, stravaSettings, saveState).catch(() => null);
+        if (streamRes && streamRes.points && streamRes.points.length >= 2) {
+          sess.points = decimatePoints(streamRes.points, 220);
+          if (!sess.elevGain && streamRes.elevGain > 0) sess.elevGain = streamRes.elevGain;
+        }
       }
-      sess.detailLoaded = true;
       saveState();
       if (currentDetailSession && currentDetailSession.id === sess.id) {
         populateRunDetailModal(sess);
         renderDetailRouteMap('detailMapContainer', sess.points || []);
-        document.getElementById('rdSplitStatus').textContent = '✓ Data lengkap Strava';
+        document.getElementById('rdSplitStatus').textContent = '✓ Rute & Split Strava';
       }
       renderGpsSessions();
     } catch (_) {
@@ -1593,6 +1935,16 @@ async function openRunDetailModal(sess) {
 function closeRunDetailModal() { document.getElementById('runDetailModal').classList.remove('show'); }
 document.getElementById('runDetailClose').addEventListener('click', closeRunDetailModal);
 document.getElementById('runDetailModal').addEventListener('click', (e) => { if (e.target.id === 'runDetailModal') closeRunDetailModal(); });
+const rdDeleteBtnEl = document.getElementById('rdDeleteBtn');
+if (rdDeleteBtnEl) {
+  rdDeleteBtnEl.addEventListener('click', () => {
+    if (!currentDetailSession) return;
+    hapticTap('medium');
+    if (confirm(`Hapus aktivitas "${currentDetailSession.title || 'Lari'}" dari Velox?`)) {
+      deleteGpsSessionById(currentDetailSession.id);
+    }
+  });
+}
 document.getElementById('rdGpxBtn').addEventListener('click', async () => {
   if (!currentDetailSession) return;
   await exportTextFileNative(`velox-${currentDetailSession.id}.gpx`, buildGpxXml(currentDetailSession), 'application/gpx+xml');
@@ -1715,6 +2067,12 @@ document.getElementById('gpsSessionList').addEventListener('click', async (e) =>
 
   if (!btn || btn.dataset.gact === 'detail') {
     openRunDetailModal(sess);
+  } else if (btn.dataset.gact === 'delete') {
+    e.stopPropagation();
+    hapticTap('medium');
+    if (confirm(`Hapus aktivitas "${sess.title || 'Lari'}" dari Velox?`)) {
+      deleteGpsSessionById(sess.id);
+    }
   } else if (btn.dataset.gact === 'gpx') {
     e.stopPropagation();
     await exportTextFileNative(`velox-${sess.id}.gpx`, buildGpxXml(sess), 'application/gpx+xml');
@@ -2999,41 +3357,48 @@ document.getElementById('setOpenAiConfigBtn').addEventListener('click', () => {
   document.getElementById('aiSettingsPanel').style.display = 'block';
 });
 
-initGpsModule();
-if (gpsTracker && typeof gpsTracker.restoreIfActiveInBackground === 'function') {
-  gpsTracker.restoreIfActiveInBackground().then((restored) => {
-    if (restored) {
-      document.getElementById('gpsControlsIdle').style.display = 'none';
-      document.getElementById('gpsControlsActive').style.display = 'flex';
-      document.getElementById('gpsPauseBtn').innerHTML = gpsTracker.state === 'paused'
-        ? '<i class="ph-fill ph-play"></i> Lanjut'
-        : '<i class="ph-fill ph-pause"></i> Jeda';
-      showToast('⚡ Melanjutkan rekaman GPS latar belakang');
-    }
-  }).catch(() => {});
-}
-renderGpsSessions();
+// Fast First-Paint Startup (Doherty Threshold < 400ms, prevents cold-launch WebView jank/ANR)
+applyThemeMode(appSettings.theme || 'dark', true);
 updateStravaUIStatus();
-renderWeekPlan();
-renderSchedule();
+updateDateDisplays();
 refreshSettingsUI();
 renderRestTimer();
 document.getElementById('rangeToggle').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.range === uiState.range));
 document.getElementById('bodyMetricSwitch').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.metric === bodyMetric));
-switchCardioSubView(currentCardioType);
-updateDateDisplays();
-refreshCalendarDots();
-renderAllCharts();
-renderChatHistory();
 document.getElementById('aiModeSeg').querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b.dataset.mode === 'online') === !!aiSettings.online));
 document.getElementById('aiEndpoint').value = aiSettings.endpoint || '';
 document.getElementById('aiModel').value = aiSettings.model || '';
 refreshApiKeyDisplay();
 updateChatModeUI();
-applyThemeMode(appSettings.theme || 'dark', true);
-syncVeloxNativeWidget();
+initGpsModule();
+
+// Defer off-screen tab lists, SVG route thumbnails, charts & native widget bridge past first frame
+requestAnimationFrame(() => {
+  renderWeekPlan();
+  renderSchedule();
+  switchCardioSubView(currentCardioType);
+  refreshCalendarDots();
+  setTimeout(() => {
+    renderGpsSessions();
+    renderAllCharts();
+    renderChatHistory();
+    syncVeloxNativeWidget();
+    if (gpsTracker && typeof gpsTracker.restoreIfActiveInBackground === 'function') {
+      gpsTracker.restoreIfActiveInBackground().then((restored) => {
+        if (restored) {
+          document.getElementById('gpsControlsIdle').style.display = 'none';
+          document.getElementById('gpsControlsActive').style.display = 'flex';
+          document.getElementById('gpsPauseBtn').innerHTML = gpsTracker.state === 'paused'
+            ? '<i class="ph-fill ph-play"></i> Lanjut'
+            : '<i class="ph-fill ph-pause"></i> Jeda';
+          showToast('⚡ Melanjutkan rekaman GPS latar belakang');
+        }
+      }).catch(() => {});
+    }
+  }, 60);
+});
 if (stravaSettings.accessToken && stravaSettings.autoCloudSync !== false) {
-  setTimeout(() => { handleCloudSyncBridge(true); }, 1800);
+  setTimeout(() => { handleCloudSyncBridge(true); }, 2200);
 }
 
 let saveTimer;

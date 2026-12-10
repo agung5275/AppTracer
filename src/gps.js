@@ -586,6 +586,7 @@ export class LiveGpsTracker {
     this.nativeCadence = snap.cadence || 0;
     this.currentSpeedKmh = snap.speedKmh || 0;
     this.currentPaceSec = this.currentSpeedKmh > 0.5 ? Math.round(3600 / this.currentSpeedKmh) : 0;
+    this.currentSplitPaceSec = snap.currentSplitPaceSec || this.currentPaceSec || 0;
     this.elapsedBeforePause = snap.durationSec || 0;
     this.resumedAt = Date.now();
     this.points = Array.isArray(snap.points) ? snap.points : [];
@@ -858,16 +859,21 @@ export class LiveGpsTracker {
 
       this.distanceKm += dKm;
       this.speedWindow.push({ ts: nowMs, m: dMeters });
-      while (this.speedWindow.length && nowMs - this.speedWindow[0].ts > 5000) this.speedWindow.shift();
+      while (this.speedWindow.length && nowMs - this.speedWindow[0].ts > 8000) this.speedWindow.shift();
       const winDist = this.speedWindow.reduce((a, b) => a + b.m, 0);
       const winSec = this.speedWindow.length >= 2
-        ? Math.max(1.2, (this.speedWindow[this.speedWindow.length - 1].ts - this.speedWindow[0].ts) / 1000)
+        ? Math.max(1.8, (this.speedWindow[this.speedWindow.length - 1].ts - this.speedWindow[0].ts) / 1000)
         : dtSec;
       const pathSpeed = ((winDist / 1000) / winSec) * 3600;
-      const targetSpeed = (dopplerMoving && acc <= 16) ? (pt.speed * 3.6 * 0.72 + pathSpeed * 0.28) : pathSpeed;
-      const emaAlpha = Math.abs(targetSpeed - this.currentSpeedKmh) > 2.0 ? 0.65 : 0.45;
+      const targetSpeed = (dopplerMoving && acc <= 15) ? (pt.speed * 3.6 * 0.58 + pathSpeed * 0.42) : pathSpeed;
+      const emaAlpha = Math.abs(targetSpeed - this.currentSpeedKmh) > 2.4 ? 0.58 : 0.34;
       this.currentSpeedKmh = this.currentSpeedKmh > 0 ? (this.currentSpeedKmh * (1 - emaAlpha) + targetSpeed * emaAlpha) : targetSpeed;
       this.currentPaceSec = this.currentSpeedKmh > 0.5 ? Math.round(3600 / this.currentSpeedKmh) : 0;
+      const splitDistKm = this.distanceKm - (this.nextSplitKm - 1);
+      const splitSec = Math.max(0, this.getElapsedSec() - this.lastSplitElapsed);
+      this.currentSplitPaceSec = (splitDistKm >= 0.03 && splitSec >= 1.5)
+        ? Math.round(splitSec / splitDistKm)
+        : this.currentPaceSec;
 
       if (pt.alt) {
         if (this.smoothedAlt == null) this.smoothedAlt = pt.alt;
@@ -920,6 +926,7 @@ export class LiveGpsTracker {
         multiBand: !!this.multiBand,
         speedKmh: this.currentSpeedKmh,
         currentPaceSec: this.currentPaceSec,
+        currentSplitPaceSec: this.currentSplitPaceSec || this.currentPaceSec || 0,
         cadence: this.estimatedCadence(),
         splits: this.manualLaps.length ? this.manualLaps : this.splits
       });

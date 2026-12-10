@@ -41,6 +41,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayDeque;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class VeloxGpsService extends Service implements LocationListener, SensorEventListener {
 
@@ -109,8 +112,10 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
     private double accelFiltered = 9.81;
     private boolean accelPeakArmed = false;
     private long lastAccelStepMs = 0;
-    private final JSONArray pointsArr = new JSONArray();
+    private final StringBuilder pointsJsonBuf = new StringBuilder(8192);
+    private int pointsCount = 0;
     private final JSONArray splitsArr = new JSONArray();
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private int nextSplitKm = 1;
     private long lastSplitElapsedMs = 0;
     private Double lastSplitAlt = null;
@@ -204,7 +209,10 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         nextSplitKm = 1;
         lastSplitElapsedMs = 0;
         lastSplitAlt = null;
-        while (pointsArr.length() > 0) pointsArr.remove(0);
+        synchronized (pointsJsonBuf) {
+            pointsJsonBuf.setLength(0);
+            pointsCount = 0;
+        }
         while (splitsArr.length() > 0) splitsArr.remove(0);
 
         acquireWakeLock();
@@ -397,8 +405,8 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
                 long dt = Math.max(0L, Math.min(2500L, now - lastTickerMs));
                 lastTickerMs = now;
                 if (isRunning && !isPaused) {
-                    boolean gpsMoving = (now - lastMotionMs) <= 5000L;
-                    boolean stepMoving = (now - lastStepMs) <= 3000L && liveCadenceSpm >= 80;
+                    boolean gpsMoving = (now - lastMotionMs) <= 8500L;
+                    boolean stepMoving = (now - lastStepMs) <= 4500L && liveCadenceSpm >= 75;
                     if (gpsMoving || stepMoving) {
                         movingMs += dt;
                     }
@@ -406,7 +414,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
                         currentSpeedKmh = 0;
                         liveCadenceSpm = 0;
                     }
-                    if (now - lastStepMs > 3500L) {
+                    if (now - lastStepMs > 4000L) {
                         liveCadenceSpm = 0;
                     }
                     updateNotification();
@@ -470,7 +478,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
 
         // Reject degraded cell/poor fixes once locked; bridge short drops using step sensor fusion
         long sinceLastMs = kalmanLastMs > 0 ? Math.max(0, nowMs - kalmanLastMs) : 0;
-        if (pointsArr.length() > 0 && acc > (sinceLastMs > 12000L ? 30f : 22f)) {
+        if (pointsCount > 0 && acc > (sinceLastMs > 12000L ? 30f : 22f)) {
             if (stepsSinceLastGps >= 4 && liveCadenceSpm >= 90 && !"Ride".equals(sport)) {
                 double stepDistKm = (stepsSinceLastGps * estimatedStrideMeters()) / 1000.0;
                 distanceKm += stepDistKm;
@@ -482,7 +490,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
             persistSnapshot(true);
             return;
         }
-        if (pointsArr.length() == 0 && acc > 35f) {
+        if (pointsCount == 0 && acc > 35f) {
             persistSnapshot(true);
             return;
         }
@@ -540,26 +548,26 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
             double dKm = dMeters / 1000.0;
             distanceKm += dKm;
 
-            // 5-second rolling path speed + Doppler + step-cadence sprint fusion
+            // 8-second rolling path speed + Doppler + sprint cadence fusion (stable on 400m oval curves)
             long sysNow = System.currentTimeMillis();
             speedWindow.addLast(new double[]{ sysNow, dMeters });
-            while (!speedWindow.isEmpty() && sysNow - speedWindow.peekFirst()[0] > 5000L) {
+            while (!speedWindow.isEmpty() && sysNow - speedWindow.peekFirst()[0] > 8000L) {
                 speedWindow.removeFirst();
             }
             double winDist = 0;
             for (double[] item : speedWindow) winDist += item[1];
             double winSec = speedWindow.size() >= 2
-                ? Math.max(1.2, (speedWindow.peekLast()[0] - speedWindow.peekFirst()[0]) / 1000.0)
+                ? Math.max(1.8, (speedWindow.peekLast()[0] - speedWindow.peekFirst()[0]) / 1000.0)
                 : dtSec;
             double pathSpeedKmh = (winDist / winSec) * 3.6;
             double dopplerKmh = dopplerMoving ? loc.getSpeed() * 3.6 : pathSpeedKmh;
-            double cadenceBoostKmh = (liveCadenceSpm >= 168 && !"Ride".equals(sport))
+            double cadenceBoostKmh = (liveCadenceSpm >= 172 && !"Ride".equals(sport))
                 ? (liveCadenceSpm * estimatedStrideMeters() * 60.0) / 1000.0
                 : pathSpeedKmh;
-            double targetSpeed = (dopplerMoving && acc <= 16f)
-                ? (dopplerKmh * 0.65 + pathSpeedKmh * 0.25 + cadenceBoostKmh * 0.10)
-                : (pathSpeedKmh * 0.8 + cadenceBoostKmh * 0.2);
-            double emaAlpha = (liveCadenceSpm >= 168 || Math.abs(targetSpeed - currentSpeedKmh) > 2.0) ? 0.65 : 0.45;
+            double targetSpeed = (dopplerMoving && acc <= 15f)
+                ? (dopplerKmh * 0.55 + pathSpeedKmh * 0.35 + cadenceBoostKmh * 0.10)
+                : (pathSpeedKmh * 0.85 + cadenceBoostKmh * 0.15);
+            double emaAlpha = (liveCadenceSpm >= 172 || Math.abs(targetSpeed - currentSpeedKmh) > 2.4) ? 0.58 : 0.34;
             currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * (1.0 - emaAlpha) + targetSpeed * emaAlpha) : targetSpeed;
 
             // EMA elevation smoothing with 1.5m hysteresis
@@ -600,16 +608,18 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
 
         filtered.setTime(nowMs);
         lastFilteredLoc = filtered;
-        try {
-            JSONObject pt = new JSONObject();
-            pt.put("lat", kalmanLat);
-            pt.put("lng", kalmanLng);
-            pt.put("alt", smoothedAlt != null ? Math.round(smoothedAlt * 10.0) / 10.0 : 0);
-            pt.put("acc", Math.round(acc));
-            pt.put("spd", Math.round(currentSpeedKmh * 10.0) / 10.0);
-            pt.put("ts", System.currentTimeMillis());
-            pointsArr.put(pt);
-        } catch (Exception ignored) {}
+        double altVal = smoothedAlt != null ? Math.round(smoothedAlt * 10.0) / 10.0 : 0.0;
+        double spdVal = Math.round(currentSpeedKmh * 10.0) / 10.0;
+        String ptJson = String.format(
+            Locale.US,
+            "{\"lat\":%.6f,\"lng\":%.6f,\"alt\":%.1f,\"acc\":%d,\"spd\":%.1f,\"ts\":%d}",
+            kalmanLat, kalmanLng, altVal, Math.round(acc), spdVal, System.currentTimeMillis()
+        );
+        synchronized (pointsJsonBuf) {
+            if (pointsCount > 0) pointsJsonBuf.append(',');
+            pointsJsonBuf.append(ptJson);
+            pointsCount++;
+        }
 
         persistSnapshot(true);
     }
@@ -621,29 +631,64 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
     @Override
     public void onProviderDisabled(@NonNull String provider) {}
 
-    private void persistSnapshot(boolean active) {
-        try {
-            JSONObject snap = new JSONObject();
-            snap.put("active", active);
-            snap.put("state", !active ? "idle" : (isPaused ? "paused" : "running"));
-            snap.put("sport", sport);
-            snap.put("runType", runType);
-            snap.put("startedAt", startedAt);
-            snap.put("durationSec", Math.round(getElapsedMs() / 1000.0));
-            snap.put("distanceKm", Math.round(distanceKm * 1000.0) / 1000.0);
-            snap.put("elevGain", Math.round(elevGain));
-            snap.put("accuracy", Math.round(lastAccuracy));
-            snap.put("satUsed", satUsed);
-            snap.put("satTotal", satTotal);
-            snap.put("multiBand", multiBand);
-            snap.put("cadence", liveCadenceSpm);
-            snap.put("speedKmh", Math.round(currentSpeedKmh * 10.0) / 10.0);
-            snap.put("splits", splitsArr);
-            snap.put("points", pointsArr);
+    private int computeCurrentSplitPaceSec() {
+        double splitDistKm = distanceKm - (nextSplitKm - 1);
+        long splitElapsedMs = Math.max(0L, getElapsedMs() - lastSplitElapsedMs);
+        if (splitDistKm >= 0.03 && splitElapsedMs >= 1500L) {
+            long pace = Math.round((splitElapsedMs / 1000.0) / splitDistKm);
+            if (pace > 90 && pace < 2400) return (int) pace;
+        }
+        if (currentSpeedKmh > 0.6) return (int) Math.round(3600.0 / currentSpeedKmh);
+        return 0;
+    }
 
-            SharedPreferences prefs = getSharedPreferences(PREFS_GPS, Context.MODE_PRIVATE);
-            prefs.edit().putString("snapshot", snap.toString()).apply();
-        } catch (Exception ignored) {}
+    private void persistSnapshot(final boolean active) {
+        final String stateStr = !active ? "idle" : (isPaused ? "paused" : "running");
+        final String sportCopy = sport;
+        final String runTypeCopy = runType;
+        final long startedAtCopy = startedAt;
+        final long durSec = Math.round(getElapsedMs() / 1000.0);
+        final double distCopy = Math.round(distanceKm * 1000.0) / 1000.0;
+        final long elevCopy = Math.round(elevGain);
+        final int accCopy = Math.round(lastAccuracy);
+        final int satUsedCopy = satUsed;
+        final int satTotalCopy = satTotal;
+        final boolean multiBandCopy = multiBand;
+        final int cadCopy = liveCadenceSpm;
+        final double spdCopy = Math.round(currentSpeedKmh * 10.0) / 10.0;
+        final int splitPaceCopy = computeCurrentSplitPaceSec();
+        final String splitsJson = splitsArr.toString();
+        final String pointsJson;
+        synchronized (pointsJsonBuf) {
+            pointsJson = "[" + pointsJsonBuf.toString() + "]";
+        }
+
+        ioExecutor.execute(() -> {
+            try {
+                StringBuilder sb = new StringBuilder(pointsJson.length() + splitsJson.length() + 320);
+                sb.append("{\"active\":").append(active)
+                  .append(",\"state\":").append(JSONObject.quote(stateStr))
+                  .append(",\"sport\":").append(JSONObject.quote(sportCopy))
+                  .append(",\"runType\":").append(JSONObject.quote(runTypeCopy))
+                  .append(",\"startedAt\":").append(startedAtCopy)
+                  .append(",\"durationSec\":").append(durSec)
+                  .append(",\"distanceKm\":").append(String.format(Locale.US, "%.3f", distCopy))
+                  .append(",\"elevGain\":").append(elevCopy)
+                  .append(",\"accuracy\":").append(accCopy)
+                  .append(",\"satUsed\":").append(satUsedCopy)
+                  .append(",\"satTotal\":").append(satTotalCopy)
+                  .append(",\"multiBand\":").append(multiBandCopy)
+                  .append(",\"cadence\":").append(cadCopy)
+                  .append(",\"speedKmh\":").append(String.format(Locale.US, "%.1f", spdCopy))
+                  .append(",\"currentSplitPaceSec\":").append(splitPaceCopy)
+                  .append(",\"splits\":").append(splitsJson)
+                  .append(",\"points\":").append(pointsJson)
+                  .append('}');
+
+                SharedPreferences prefs = getSharedPreferences(PREFS_GPS, Context.MODE_PRIVATE);
+                prefs.edit().putString("snapshot", sb.toString()).commit();
+            } catch (Exception ignored) {}
+        });
     }
 
     private void updateNotification() {
@@ -710,6 +755,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         unregisterMotionSensors();
         stopTicker();
         releaseWakeLock();
+        ioExecutor.shutdown();
         super.onDestroy();
     }
 

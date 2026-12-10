@@ -207,6 +207,18 @@ exports.handler = async function (event) {
         return { statusCode: res.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
       }
 
+      if (action === 'activity_streams') {
+        const { access_token, activity_id } = body;
+        if (!access_token || !activity_id) {
+          return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ error: 'access_token dan activity_id wajib ada.' }) };
+        }
+        const res = await fetch(`https://www.strava.com/api/v3/activities/${encodeURIComponent(activity_id)}/streams?keys=latlng,altitude&key_by_type=true`, {
+          headers: { Authorization: `Bearer ${access_token}` }
+        });
+        const data = await res.json();
+        return { statusCode: res.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
+      }
+
       if (action === 'athlete_profile') {
         const { access_token } = body;
         if (!access_token) {

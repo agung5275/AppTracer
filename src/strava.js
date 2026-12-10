@@ -211,6 +211,13 @@ export async function fetchStravaHistoryArchive(stravaSettings, saveCb, maxPages
 
 export async function fetchStravaActivityDetail(activityId, stravaSettings, saveCb) {
   const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  // Try direct Strava API v3 first (supports CORS with Bearer token, faster & avoids proxy bottleneck), fallback to proxy
+  try {
+    const directRes = await fetch(`https://www.strava.com/api/v3/activities/${encodeURIComponent(activityId)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    if (directRes.ok) return await directRes.json();
+  } catch (_) {}
   const res = await fetch(STRAVA_ENDPOINT, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -219,6 +226,54 @@ export async function fetchStravaActivityDetail(activityId, stravaSettings, save
   const data = await res.json();
   if (!res.ok || data.errors) throw new Error((data && data.message) || 'Gagal memuat detail split Strava.');
   return data;
+}
+
+export async function fetchStravaActivityStreams(activityId, stravaSettings, saveCb) {
+  const accessToken = await ensureFreshStravaToken(stravaSettings, saveCb);
+  let data = null;
+  try {
+    const directRes = await fetch(
+      `https://www.strava.com/api/v3/activities/${encodeURIComponent(activityId)}/streams?keys=latlng,altitude&key_by_type=true`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (directRes.ok) data = await directRes.json();
+  } catch (_) {}
+
+  if (!data) {
+    try {
+      const res = await fetch(STRAVA_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'activity_streams', access_token: accessToken, activity_id: activityId })
+      });
+      if (res.ok) data = await res.json();
+    } catch (_) {}
+  }
+
+  const latlngArr = data && data.latlng && Array.isArray(data.latlng.data)
+    ? data.latlng.data
+    : (Array.isArray(data) ? (data.find((s) => s.type === 'latlng') || {}).data : null);
+  const altArr = data && data.altitude && Array.isArray(data.altitude.data)
+    ? data.altitude.data
+    : (Array.isArray(data) ? (data.find((s) => s.type === 'altitude') || {}).data : null);
+
+  if (!Array.isArray(latlngArr) || latlngArr.length < 2) return { points: [], elevGain: 0 };
+
+  let elevGain = 0;
+  let prevAlt = null;
+  const points = latlngArr
+    .map((pair, idx) => {
+      if (!Array.isArray(pair) || pair.length < 2) return null;
+      const alt = Array.isArray(altArr) && Number.isFinite(altArr[idx]) ? altArr[idx] : 0;
+      if (Array.isArray(altArr) && Number.isFinite(altArr[idx])) {
+        if (prevAlt !== null && alt - prevAlt > 0.4 && alt - prevAlt < 12) elevGain += alt - prevAlt;
+        prevAlt = alt;
+      }
+      return { lat: pair[0], lng: pair[1], alt: Math.round(alt * 10) / 10 };
+    })
+    .filter(Boolean);
+
+  return { points, elevGain: Math.round(elevGain) };
 }
 
 export async function fetchStravaAthleteProfile(stravaSettings, saveCb) {
