@@ -897,6 +897,93 @@ function normalizeStravaSport(rawType) {
   return s || 'Workout';
 }
 
+/* ===== Personal Records / Achievements ===== */
+const PR_DEFS = [
+  { key: 'longest', label: 'Jarak Terjauh', icon: 'ph-path' },
+  { key: 'fastestPace', label: 'Pace Tercepat', icon: 'ph-lightning' },
+  { key: 'best1k', label: '1K Tercepat', icon: 'ph-timer' },
+  { key: 'best5k', label: '5K Tercepat', icon: 'ph-medal' },
+  { key: 'best10k', label: '10K Tercepat', icon: 'ph-trophy' },
+  { key: 'longestTime', label: 'Durasi Terlama', icon: 'ph-hourglass-medium' }
+];
+
+function bestEffortSec(s, km) {
+  const sp = (s.splits || []).filter((x) => Number.isInteger(Number(x.km)) && x.timeSec > 0);
+  let best = 0;
+  for (let i = 0; i + km <= sp.length; i++) {
+    let t = 0;
+    for (let j = i; j < i + km; j++) t += sp[j].timeSec;
+    if (!best || t < best) best = t;
+  }
+  if (!best && s.distanceKm >= km && s.durationSec > 0) best = Math.round((s.durationSec / s.distanceKm) * km);
+  return best;
+}
+
+function computePersonalRecords(list) {
+  const rec = {};
+  const set = (key, val, s, better) => {
+    if (val > 0 && (!rec[key] || better(val, rec[key].value))) rec[key] = { value: val, id: s.id, at: s.startedAt };
+  };
+  const gt = (a, b) => a > b;
+  const lt = (a, b) => a < b;
+  (list || []).forEach((s) => {
+    if (!s || s.sport !== 'Run' || !(s.distanceKm > 0) || !(s.durationSec > 0)) return;
+    set('longest', s.distanceKm, s, gt);
+    set('longestTime', s.durationSec, s, gt);
+    const pace = s.durationSec / s.distanceKm;
+    if (s.distanceKm >= 1 && pace > 150) set('fastestPace', pace, s, lt);
+    [1, 5, 10].forEach((k) => set(`best${k}k`, bestEffortSec(s, k), s, lt));
+  });
+  return rec;
+}
+
+function formatPrValue(key, v) {
+  if (key === 'longest') return `${v.toFixed(2)} km`;
+  if (key === 'fastestPace') return `${formatPaceFromSec(v)}/km`;
+  return formatDurationHMS(v);
+}
+
+function sessionPrKeys(s, rec) {
+  return PR_DEFS.filter((d) => rec[d.key] && rec[d.key].id === s.id);
+}
+
+function renderSessionBadges(s, rec) {
+  const keys = sessionPrKeys(s, rec);
+  if (!keys.length) return '';
+  return `<div class="pr-chip-row">${keys.map((d) => `<span class="pr-chip"><i class="ph-fill ${d.icon}"></i>${d.label}</span>`).join('')}</div>`;
+}
+
+function renderPersonalRecords(rec) {
+  const box = document.getElementById('prPanel');
+  if (!box) return;
+  const filled = PR_DEFS.filter((d) => rec[d.key]);
+  if (!filled.length) {
+    box.innerHTML = '<div class="pr-empty"><i class="ph-bold ph-trophy"></i> Selesaikan lari pertamamu untuk membuka rekor pribadi.</div>';
+    return;
+  }
+  box.innerHTML = PR_DEFS.map((d) => {
+    const r = rec[d.key];
+    if (!r) return `<div class="pr-card locked"><i class="ph-bold ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">—</div><div class="pr-date">Belum tercapai</div></div>`;
+    const dt = new Date(r.at);
+    return `<button type="button" class="pr-card" data-prid="${esc(r.id)}"><i class="ph-fill ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">${formatPrValue(d.key, r.value)}</div><div class="pr-date">${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]} ${dt.getFullYear()}</div></button>`;
+  }).join('');
+}
+
+function celebrateNewRecords(prevRec, session) {
+  const nowRec = computePersonalRecords(gpsSessions);
+  const wins = PR_DEFS.filter((d) => nowRec[d.key] && nowRec[d.key].id === session.id && (!prevRec[d.key] || prevRec[d.key].id !== session.id));
+  if (!wins.length) return;
+  const listEl = document.getElementById('prCelebrateList');
+  if (!listEl) return;
+  listEl.innerHTML = wins.map((d) => {
+    const old = prevRec[d.key];
+    const oldTxt = old ? `Sebelumnya ${formatPrValue(d.key, old.value)}` : 'Rekor pertama!';
+    return `<div class="prc-item"><i class="ph-fill ${d.icon}"></i><div><div class="prc-lbl">${d.label}</div><div class="prc-val">${formatPrValue(d.key, nowRec[d.key].value)}</div><div class="prc-old">${oldTxt}</div></div></div>`;
+  }).join('');
+  document.getElementById('prCelebrate').classList.add('show');
+  hapticTap('success');
+}
+
 function removeRunKmFromDailyLog(startedAtMs, distKm) {
   if (!distKm || distKm <= 0) return;
   const dk = keyFromDate(new Date(startedAtMs));
@@ -1765,8 +1852,10 @@ document.getElementById('gpsStopBtn').addEventListener('click', async () => {
   const session = await gpsTracker.stopAndCollect(getLastKnownField('weight', selectedDate) || 65, { age: appSettings.age, gender: appSettings.gender });
   document.getElementById('gpsControlsIdle').style.display = 'flex';
   document.getElementById('gpsControlsActive').style.display = 'none';
+  const prevPr = computePersonalRecords(gpsSessions);
   gpsSessions.unshift(session);
   if (session.distanceKm > 0) ensureDay(keyFromDate(new Date(session.startedAt))).cardio.lari.push(session.distanceKm);
+  setTimeout(() => celebrateNewRecords(prevPr, session), 450);
   expandedRunId = session.id;
   saveState(); renderGpsSessions(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
   showToast(`✓ Lari tersimpan (${session.distanceKm.toFixed(2)} km)`);
@@ -1801,6 +1890,8 @@ function renderGpsSessions() {
     if (runHistoryFilter === 'Other') return !['Run', 'Ride', 'Walk'].includes(s.sport);
     return s.sport === runHistoryFilter;
   });
+  const prRec = computePersonalRecords(gpsSessions);
+  renderPersonalRecords(prRec);
   const countEl = document.getElementById('runHistoryCount');
   if (countEl) countEl.textContent = filtered.length;
 
@@ -1826,6 +1917,7 @@ function renderGpsSessions() {
             <span class="gps-source-tag">${esc(s.source || s.sport)}</span>
           </div>
           <div class="gps-session-meta">${distPart}${formatDurationHMS(s.durationSec)} · ${pace}${hrBadge}</div>
+          ${renderSessionBadges(s, prRec)}
           <div style="font-size:10.5px; color:var(--text-3); margin-top:2px;">${dateTxt}</div>
         </div>
       </div>
@@ -1847,6 +1939,8 @@ function populateRunDetailModal(s) {
   document.getElementById('rdDateDevice').textContent = `${dateStr} · ${s.source || 'Velox'}`;
   document.getElementById('rdDist').innerHTML = `${(s.distanceKm || 0).toFixed(2)}<span>KM</span>`;
   document.getElementById('rdTime').textContent = formatDurationHMS(s.durationSec || 0);
+  const badgeEl = document.getElementById('rdBadges');
+  if (badgeEl) badgeEl.innerHTML = renderSessionBadges(s, computePersonalRecords(gpsSessions));
 
   const avgPaceSec = s.distanceKm > 0.05 ? Math.round((s.durationSec || 0) / s.distanceKm) : 0;
   const splitPaces = (s.splits || []).map((x) => x.paceSec).filter((p) => p > 0);
@@ -1883,7 +1977,7 @@ async function openRunDetailModal(sess) {
   populateRunDetailModal(sess);
   document.getElementById('rdSplitStatus').innerHTML = '';
   document.getElementById('runDetailModal').classList.add('show');
-  setTimeout(() => renderDetailRouteMap('detailMapContainer', sess.points || []), 70);
+  setTimeout(() => renderDetailRouteMap('detailMapContainer', sess.points || []), 280);
 
   const needsStravaDetail = sess.stravaId && sess.stravaId !== 'uploaded' && !sess.detailLoaded && stravaSettings.accessToken;
   const needsStravaMapRecovery = sess.stravaId && sess.stravaId !== 'uploaded' && (!sess.points || sess.points.length < 2) && sess.distanceKm > 0.05 && stravaSettings.accessToken;
@@ -1933,6 +2027,21 @@ async function openRunDetailModal(sess) {
 }
 
 function closeRunDetailModal() { document.getElementById('runDetailModal').classList.remove('show'); }
+const prPanelEl = document.getElementById('prPanel');
+if (prPanelEl) {
+  prPanelEl.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-prid]');
+    if (!card) return;
+    const sess = gpsSessions.find((x) => x.id === card.dataset.prid);
+    if (sess) openRunDetailModal(sess);
+  });
+}
+const prCelebrateEl = document.getElementById('prCelebrate');
+if (prCelebrateEl) {
+  prCelebrateEl.addEventListener('click', (e) => {
+    if (e.target.id === 'prCelebrate' || e.target.closest('#prCelebrateClose')) prCelebrateEl.classList.remove('show');
+  });
+}
 document.getElementById('runDetailClose').addEventListener('click', closeRunDetailModal);
 document.getElementById('runDetailModal').addEventListener('click', (e) => { if (e.target.id === 'runDetailModal') closeRunDetailModal(); });
 const rdDeleteBtnEl = document.getElementById('rdDeleteBtn');

@@ -314,6 +314,11 @@
         </div>
 
         <div class="stack">
+          <div class="section-label"><span><i class="ph-fill ph-trophy" style="color:#FFC24B;"></i> Rekor Pribadi</span></div>
+          <div class="pr-panel" id="prPanel"></div>
+        </div>
+
+        <div class="stack">
           <div class="section-label">
             <span>Riwayat Lari &amp; Arsip Strava (<span id="runHistoryCount">0</span>)</span>
             <div style="display:flex; gap:10px; align-items:center;">
@@ -879,6 +884,8 @@
         </div>
       </div>
 
+      <div id="rdBadges"></div>
+
       <div class="run-metrics-6" style="margin-top:0;">
         <div class="rm-tile"><div class="rlbl">AVG PACE</div><div class="rval" id="rdPace">--'--"</div></div>
         <div class="rm-tile"><div class="rlbl">BEST SPLIT</div><div class="rval" id="rdBestSplit">--'--"</div></div>
@@ -911,6 +918,17 @@
       <button class="btn btn-outline" id="rdShareBtn" style="flex:1.15; border-color:var(--border-orange); color:var(--orange-hi);"><i class="ph-bold ph-image"></i> Bagikan Foto</button>
       <button class="btn btn-orange" id="rdStravaBtn" style="flex:1.25;"><i class="ph-bold ph-arrow-square-out"></i> Strava</button>
     </div>
+  </div>
+</div>
+
+<!-- PERSONAL RECORD CELEBRATION -->
+<div class="modal-backdrop" id="prCelebrate">
+  <div class="modal-sheet prc-sheet">
+    <div class="prc-burst"><i class="ph-fill ph-trophy"></i></div>
+    <div class="eyebrow" style="text-align:center;">VELOX // NEW PERSONAL BEST</div>
+    <h2 class="prc-title">Rekor Baru Pecah!</h2>
+    <div id="prCelebrateList" class="prc-list"></div>
+    <button class="btn btn-orange" id="prCelebrateClose" style="margin-top:14px;"><i class="ph-bold ph-check"></i> Mantap!</button>
   </div>
 </div>
 

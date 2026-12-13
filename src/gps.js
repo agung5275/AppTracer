@@ -417,6 +417,11 @@ export function renderDetailRouteMap(containerId, points) {
   L.circleMarker(latlngs[latlngs.length - 1], { radius: 7, color: '#FFFFFF', weight: 2, fillColor: '#FF5516', fillOpacity: 1 }).addTo(detailMapInstance);
   detailMapInstance.fitBounds(poly.getBounds(), { padding: [22, 22] });
   requestAnimationFrame(() => detailMapInstance && detailMapInstance.invalidateSize());
+  setTimeout(() => {
+    if (!detailMapInstance) return;
+    detailMapInstance.invalidateSize();
+    detailMapInstance.fitBounds(poly.getBounds(), { padding: [22, 22] });
+  }, 380);
 }
 
 export const RUN_WORKOUT_TYPES = {
