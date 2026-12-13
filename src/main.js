@@ -24,7 +24,8 @@ import {
   setNativeSystemTheme,
   warmUpNativeGps,
   requestBatteryOptExemption,
-  registerHardwareBackHandler
+  registerHardwareBackHandler,
+  registerAppResumeHandler
 } from './native.js';
 import {
   checkStravaServerEnv,
@@ -910,21 +911,24 @@ const PR_DEFS = [
 ];
 
 function bestEffortSec(s, km) {
-  const sp = (s.splits || []).filter((x) => Number.isInteger(Number(x.km)) && x.timeSec > 0);
+  const sp = (s.splits || []).filter((x) => Number.isInteger(Number(x.km)) && x.timeSec >= 150 && x.timeSec <= 1200);
   let best = 0;
   for (let i = 0; i + km <= sp.length; i++) {
     let t = 0;
     for (let j = i; j < i + km; j++) t += sp[j].timeSec;
     if (!best || t < best) best = t;
   }
-  if (!best && s.distanceKm >= km && s.durationSec > 0) best = Math.round((s.durationSec / s.distanceKm) * km);
+  if (!best && s.distanceKm >= km && s.durationSec > 0) {
+    const est = Math.round((s.durationSec / s.distanceKm) * km);
+    if (est >= km * 150) best = est;
+  }
   return best;
 }
 
 function computePersonalRecords(list) {
   const rec = {};
   const set = (key, val, s, better) => {
-    if (val > 0 && (!rec[key] || better(val, rec[key].value))) rec[key] = { value: val, id: s.id, at: s.startedAt };
+    if (val > 0 && (!rec[key] || better(val, rec[key].value))) rec[key] = { value: val, id: s.id, at: s.startedAt, title: s.title || 'Lari' };
   };
   const gt = (a, b) => a > b;
   const lt = (a, b) => a < b;
@@ -958,16 +962,24 @@ function renderSessionBadges(s, rec) {
 function renderPersonalRecords(rec) {
   const box = document.getElementById('prPanel');
   if (!box) return;
+  const runs = (gpsSessions || []).filter((s) => s && s.sport === 'Run' && s.distanceKm > 0);
+  const totalKm = runs.reduce((a, b) => a + (b.distanceKm || 0), 0);
+  const totalElev = runs.reduce((a, b) => a + (b.elevGain || 0), 0);
+  const summaryHtml = `<div class="pr-summary-bar">
+    <div class="pr-sum-item"><div class="pr-sum-val">${totalKm.toFixed(1)} km</div><div class="pr-sum-lbl">Total Lari</div></div>
+    <div class="pr-sum-item"><div class="pr-sum-val">${runs.length}</div><div class="pr-sum-lbl">Total Sesi</div></div>
+    <div class="pr-sum-item"><div class="pr-sum-val">+${Math.round(totalElev)} m</div><div class="pr-sum-lbl">Total Elevasi</div></div>
+  </div>`;
   const filled = PR_DEFS.filter((d) => rec[d.key]);
   if (!filled.length) {
-    box.innerHTML = '<div class="pr-empty"><i class="ph-bold ph-trophy"></i> Selesaikan lari pertamamu untuk membuka rekor pribadi.</div>';
+    box.innerHTML = summaryHtml + '<div class="pr-empty"><i class="ph-bold ph-trophy"></i> Selesaikan lari pertamamu untuk membuka rekor pribadi.</div>';
     return;
   }
-  box.innerHTML = PR_DEFS.map((d) => {
+  box.innerHTML = summaryHtml + PR_DEFS.map((d) => {
     const r = rec[d.key];
     if (!r) return `<div class="pr-card locked"><i class="ph-bold ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">—</div><div class="pr-date">Belum tercapai</div></div>`;
     const dt = new Date(r.at);
-    return `<button type="button" class="pr-card" data-prid="${esc(r.id)}"><i class="ph-fill ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">${formatPrValue(d.key, r.value)}</div><div class="pr-date">${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]} ${dt.getFullYear()}</div></button>`;
+    return `<button type="button" class="pr-card" data-prid="${esc(r.id)}"><i class="ph-fill ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">${formatPrValue(d.key, r.value)}</div><div class="pr-date">${esc(r.title || 'Lari')} · ${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]}</div></button>`;
   }).join('');
 }
 
@@ -2148,6 +2160,20 @@ registerHardwareBackHandler(() => {
   }
   if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
     window.Capacitor.Plugins.App.exitApp();
+  }
+});
+
+registerAppResumeHandler(() => {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  if (keyFromDate(now) !== keyFromDate(today)) {
+    today = now;
+    selectedDate = new Date(today);
+    viewYear = today.getFullYear();
+    viewMonth = today.getMonth();
+    updateDateDisplays();
+    refreshCalendarDots();
+    renderAllCharts();
   }
 });
 

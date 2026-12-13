@@ -29,6 +29,20 @@ export function registerHardwareBackHandler(handler) {
   } catch (_) {}
 }
 
+export function registerAppResumeHandler(handler) {
+  if (typeof handler !== 'function') return;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') handler();
+  });
+  if (isNative()) {
+    try {
+      App.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) handler();
+      });
+    } catch (_) {}
+  }
+}
+
 export async function setNativeSystemTheme(isLight) {
   if (!isNative()) return;
   try {
