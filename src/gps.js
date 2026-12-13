@@ -375,7 +375,7 @@ export function renderSplitsPaceChartSvg(splits) {
   if (valid.length < 2) return '';
   const paces = valid.map((s) => s.paceSec);
   const minP = Math.min(...paces), maxP = Math.max(...paces, minP + 25);
-  const w = 300, h = 88, pad = 10;
+  const w = 400, h = 96, pad = 8;
   const stepX = (w - pad * 2) / (valid.length - 1);
   const pts = valid.map((s, i) => ({
     x: pad + i * stepX,
@@ -387,7 +387,7 @@ export function renderSplitsPaceChartSvg(splits) {
     pathD += ` C ${cx.toFixed(1)},${pts[i].y.toFixed(1)} ${cx.toFixed(1)},${pts[i + 1].y.toFixed(1)} ${pts[i + 1].x.toFixed(1)},${pts[i + 1].y.toFixed(1)}`;
   }
   const areaD = `${pathD} L ${pts[pts.length - 1].x.toFixed(1)},${(h - pad).toFixed(1)} L ${pts[0].x.toFixed(1)},${(h - pad).toFixed(1)} Z`;
-  return `<svg viewBox="0 0 ${w} ${h}" class="detail-pace-svg">
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet" class="detail-pace-svg">
     <defs>
       <pattern id="detailPaceHatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
         <line x1="0" y1="0" x2="0" y2="6" stroke="#FF5516" stroke-opacity="0.34" stroke-width="2"/>

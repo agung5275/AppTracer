@@ -96,25 +96,7 @@
         </div>
 
         <div class="stack">
-          <!-- Featured Running & Outdoor Card -->
-          <div class="hero-run-card">
-            <div class="hero-run-top">
-              <span class="hero-run-tag">AKTIVITAS LARI · MINGGU INI</span>
-              <i class="ph-fill ph-sneaker-move" style="font-size:20px;"></i>
-            </div>
-            <div class="hero-run-big" id="homeRunWeekKm">0.00 <span style="font-family:var(--font-sans); font-size:15px; font-weight:700;">KM</span></div>
-            <div class="hero-run-metrics">
-              <span>Pace Rata: <b id="homeRunAvgPace">--'--"</b></span>
-              <span>Sesi Lari: <b id="homeRunCount">0</b></span>
-              <span id="homeRunWatchTag">GPS &amp; Strava Siap</span>
-            </div>
-            <button class="hero-run-cta" id="homeStartRunBtn">
-              <i class="ph-fill ph-navigation-arrow" style="color:var(--orange);"></i>
-              Buka Tab Lari &amp; Mulai Tracking
-            </button>
-          </div>
-
-          <!-- Priority Bento (Latihan & Agenda Terdekat) -->
+          <!-- Priority Bento (Latihan, Agenda & Quick Start Run) -->
           <div class="section-label" style="margin-top:2px;"><span>Prioritas Hari Ini</span><button class="link-btn" id="homeToCalBtn">Ubah Tanggal →</button></div>
           <div class="grid-2-tight">
             <button class="priority-tile" id="homePriorityWorkout">
@@ -132,6 +114,12 @@
               </div>
             </button>
           </div>
+          <button class="hero-run-cta" id="homeStartRunBtn">
+            <i class="ph-fill ph-navigation-arrow" style="color:var(--orange);"></i>
+            Buka Tab Lari &amp; Mulai Tracking (<span id="homeRunWeekKm">0.00</span> KM minggu ini · <span id="homeRunAvgPace">--'--"</span>)
+          </button>
+          <span id="homeRunCount" style="display:none;">0</span>
+          <span id="homeRunWatchTag" style="display:none;">GPS &amp; Strava Siap</span>
         </div>
       </div>
     </section>
@@ -209,9 +197,16 @@
         <button class="chip" data-type="treadmill"><i class="ph-fill ph-timer"></i> Treadmill</button>
       </div>
 
+      <!-- Clean Sub-Navigation inside Lari & GPS (Rekam | Riwayat | Rekor) -->
+      <div class="seg full" id="lariSubNav" style="margin-bottom:12px;">
+        <button class="on" data-larisub="track">Rekam GPS</button>
+        <button data-larisub="history">Riwayat (<span id="runHistoryCount">0</span>)</button>
+        <button data-larisub="records">Rekor (PR)</button>
+      </div>
+
       <!-- UNIFIED LARI & GPS PANEL -->
       <div id="gpsPanel" class="cardio-tablet-grid">
-        <div class="card">
+        <div class="card" id="lariTrackView">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:9px; flex-wrap:wrap;">
             <div class="chip-row" id="gpsSportSwitch">
               <button class="chip bone on" data-sport="Run"><i class="ph-bold ph-sneaker-move"></i> Lari</button>
@@ -313,14 +308,14 @@
           </div>
         </div>
 
-        <div class="stack">
-          <div class="section-label"><span><i class="ph-fill ph-trophy" style="color:#FFC24B;"></i> Rekor Pribadi</span></div>
+        <div class="stack" id="lariRecordsView" style="display:none;">
+          <div class="section-label" style="margin-top:0;"><span><i class="ph-fill ph-trophy" style="color:#FFC24B;"></i> Rekor Pribadi</span></div>
           <div class="pr-panel" id="prPanel"></div>
         </div>
 
-        <div class="stack">
-          <div class="section-label">
-            <span>Riwayat Lari &amp; Arsip Strava (<span id="runHistoryCount">0</span>)</span>
+        <div class="stack" id="lariHistoryView" style="display:none;">
+          <div class="section-label" style="margin-top:0;">
+            <span>Riwayat Lari &amp; Arsip Strava</span>
             <div style="display:flex; gap:10px; align-items:center;">
               <button class="link-btn" id="stravaPullBtn"><i class="ph-bold ph-arrows-clockwise"></i> Sync</button>
               <button class="link-btn" id="stravaArchiveBtn" style="color:var(--bone);">+ Riwayat Lama</button>
@@ -858,15 +853,17 @@
   </div>
 </div>
 
-<!-- FULL-SCREEN ACTIVITY DETAIL PAGE (VELOX GPS & STRAVA ARCHIVE) -->
+<!-- FULL-SCREEN POST-STYLE ACTIVITY DETAIL PAGE -->
 <div class="modal-backdrop fullscreen-page" id="runDetailModal">
   <div class="modal-sheet fullscreen-sheet">
     <div class="fullscreen-head">
       <button class="icon-btn-round" id="runDetailClose" title="Kembali"><i class="ph-bold ph-arrow-left"></i></button>
-      <div style="flex:1; min-width:0;">
-        <div class="dot-font" style="font-size:10px; color:var(--orange);" id="rdEyebrow">VELOX // ACTIVITY DETAIL</div>
-        <h2 style="font-size:18px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" id="rdTitle">Detail Aktivitas</h2>
-        <div style="font-size:11px; color:var(--text-2); margin-top:1px;" id="rdDateDevice">—</div>
+      <div class="rd-profile-row">
+        <div class="rd-avatar" id="rdAvatar">V</div>
+        <div style="min-width:0; flex:1;">
+          <div class="rd-profile-name" id="rdProfileName">Atlet Velox</div>
+          <div style="font-size:11px; color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" id="rdDateDevice">—</div>
+        </div>
       </div>
       <button class="icon-btn-round danger-icon-btn" id="rdDeleteBtn" title="Hapus Aktivitas"><i class="ph-bold ph-trash"></i></button>
     </div>
@@ -874,6 +871,31 @@
     <div class="fullscreen-body stack">
       <div class="detail-map-box">
         <div id="detailMapContainer"></div>
+      </div>
+
+      <!-- Optional Post Photo + Post Title & Caption Below Map -->
+      <div id="rdPhotoWrap" class="rd-photo-wrap" style="display:none;">
+        <img id="rdPhotoImg" alt="Foto Lari">
+      </div>
+      <div class="rd-post-card">
+        <div class="rd-post-head">
+          <div style="min-width:0; flex:1;">
+            <div class="dot-font" style="font-size:10px; color:var(--orange);" id="rdEyebrow">VELOX // RUN</div>
+            <h2 class="rd-post-title" id="rdTitle">Berlari Pagi</h2>
+          </div>
+          <button type="button" class="mini-pill-btn" id="rdEditPostBtn"><i class="ph-bold ph-pencil-simple"></i> Caption / Foto</button>
+        </div>
+        <p class="rd-post-caption" id="rdCaptionText" style="display:none;"></p>
+        <div class="rd-post-editor" id="rdPostEditor" style="display:none;">
+          <input type="text" id="rdTitleInput" class="rd-input" placeholder="Judul aktivitas (mis. Lari Pagi)">
+          <textarea id="rdCaptionInput" class="rd-textarea" rows="2" placeholder="Tulis caption atau catatan lari kamu…"></textarea>
+          <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="mini-pill-btn" id="rdAddPhotoBtn"><i class="ph-bold ph-camera"></i> + Foto Opsional</button>
+            <button type="button" class="mini-pill-btn" id="rdClearPhotoBtn" style="display:none; color:#ff6b6b;"><i class="ph-bold ph-x"></i> Hapus Foto</button>
+            <input type="file" id="rdPhotoInput" accept="image/*" style="display:none;">
+            <button type="button" class="mini-pill-btn strava" id="rdSavePostBtn" style="margin-left:auto;"><i class="ph-bold ph-check"></i> Simpan</button>
+          </div>
+        </div>
       </div>
 
       <div class="run-hero-readout" style="padding-top:4px;">

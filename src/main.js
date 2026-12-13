@@ -23,7 +23,8 @@ import {
   shareImageDataUrlNative,
   setNativeSystemTheme,
   warmUpNativeGps,
-  requestBatteryOptExemption
+  requestBatteryOptExemption,
+  registerHardwareBackHandler
 } from './native.js';
 import {
   checkStravaServerEnv,
@@ -467,7 +468,8 @@ function renderHomeDashboard() {
       gpsCount++;
     }
   });
-  document.getElementById('homeRunWeekKm').innerHTML = `${st.weekKm.toFixed(2)} <span style="font-family:var(--font-sans); font-size:15px; font-weight:700;">KM</span>`;
+  const wkEl = document.getElementById('homeRunWeekKm');
+  if (wkEl) wkEl.textContent = st.weekKm.toFixed(2);
   document.getElementById('homeRunAvgPace').textContent = totalGpsKm > 0 ? formatPaceMinKm(totalGpsKm, totalRunSec) : '--\'--"';
   document.getElementById('homeRunCount').textContent = gpsCount;
   document.getElementById('homeRunWatchTag').textContent = stravaSettings.accessToken ? 'Strava & Watch Aktif' : 'GPS & Strava Siap';
@@ -1855,10 +1857,11 @@ document.getElementById('gpsStopBtn').addEventListener('click', async () => {
   const prevPr = computePersonalRecords(gpsSessions);
   gpsSessions.unshift(session);
   if (session.distanceKm > 0) ensureDay(keyFromDate(new Date(session.startedAt))).cardio.lari.push(session.distanceKm);
-  setTimeout(() => celebrateNewRecords(prevPr, session), 450);
   expandedRunId = session.id;
   saveState(); renderGpsSessions(); renderHomeDashboard(); refreshCalendarDots(); scheduleChartsRender();
   showToast(`✓ Lari tersimpan (${session.distanceKm.toFixed(2)} km)`);
+  openRunDetailModal(session);
+  setTimeout(() => celebrateNewRecords(prevPr, session), 500);
 
   if (stravaSettings.autoUpload && stravaSettings.accessToken) {
     try {
@@ -1934,9 +1937,45 @@ function renderGpsSessions() {
 function populateRunDetailModal(s) {
   const dt = new Date(s.startedAt);
   const dateStr = `${DOW_ID[dt.getDay()]}, ${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]} ${dt.getFullYear()} · ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  const ath = stravaSettings && stravaSettings.athlete;
+  const fullName = ath ? `${ath.firstname || ''} ${ath.lastname || ''}`.trim() : '';
+  const profNameEl = document.getElementById('rdProfileName');
+  const avatarEl = document.getElementById('rdAvatar');
+  if (profNameEl) profNameEl.textContent = fullName || 'Atlet Velox';
+  if (avatarEl) {
+    if (ath && ath.profile && /^https?:\/\//i.test(ath.profile)) {
+      avatarEl.innerHTML = `<img src="${esc(ath.profile)}" alt="Profil">`;
+    } else {
+      avatarEl.textContent = (fullName || 'V').charAt(0).toUpperCase();
+    }
+  }
   document.getElementById('rdEyebrow').textContent = `VELOX // ${String(s.rawSport || s.sport || 'ACTIVITY').toUpperCase()}`;
   document.getElementById('rdTitle').textContent = s.title || 'Aktivitas';
   document.getElementById('rdDateDevice').textContent = `${dateStr} · ${s.source || 'Velox'}`;
+
+  const capEl = document.getElementById('rdCaptionText');
+  if (capEl) {
+    capEl.textContent = s.caption || '';
+    capEl.style.display = s.caption ? 'block' : 'none';
+  }
+  const photoWrap = document.getElementById('rdPhotoWrap');
+  const photoImg = document.getElementById('rdPhotoImg');
+  const clearPhotoBtn = document.getElementById('rdClearPhotoBtn');
+  if (photoWrap && photoImg) {
+    if (s.photoUrl) {
+      photoImg.src = s.photoUrl;
+      photoWrap.style.display = 'block';
+    } else {
+      photoWrap.style.display = 'none';
+    }
+  }
+  if (clearPhotoBtn) clearPhotoBtn.style.display = s.photoUrl ? 'inline-flex' : 'none';
+  const titleIn = document.getElementById('rdTitleInput');
+  const capIn = document.getElementById('rdCaptionInput');
+  const editor = document.getElementById('rdPostEditor');
+  if (titleIn) titleIn.value = s.title || '';
+  if (capIn) capIn.value = s.caption || '';
+  if (editor) editor.style.display = 'none';
   document.getElementById('rdDist').innerHTML = `${(s.distanceKm || 0).toFixed(2)}<span>KM</span>`;
   document.getElementById('rdTime').textContent = formatDurationHMS(s.durationSec || 0);
   const badgeEl = document.getElementById('rdBadges');
@@ -2036,6 +2075,82 @@ if (prPanelEl) {
     if (sess) openRunDetailModal(sess);
   });
 }
+const rdEditPostBtnEl = document.getElementById('rdEditPostBtn');
+if (rdEditPostBtnEl) {
+  rdEditPostBtnEl.addEventListener('click', () => {
+    const ed = document.getElementById('rdPostEditor');
+    if (ed) ed.style.display = ed.style.display === 'none' ? 'flex' : 'none';
+  });
+}
+const rdSavePostBtnEl = document.getElementById('rdSavePostBtn');
+if (rdSavePostBtnEl) {
+  rdSavePostBtnEl.addEventListener('click', () => {
+    if (!currentDetailSession) return;
+    const t = (document.getElementById('rdTitleInput').value || '').trim();
+    const c = (document.getElementById('rdCaptionInput').value || '').trim();
+    if (t) currentDetailSession.title = t;
+    currentDetailSession.caption = c;
+    saveState();
+    populateRunDetailModal(currentDetailSession);
+    renderGpsSessions();
+    showToast('✓ Postingan aktivitas disimpan');
+  });
+}
+const rdAddPhotoBtnEl = document.getElementById('rdAddPhotoBtn');
+const rdPhotoInputEl = document.getElementById('rdPhotoInput');
+if (rdAddPhotoBtnEl && rdPhotoInputEl) {
+  rdAddPhotoBtnEl.addEventListener('click', () => rdPhotoInputEl.click());
+  rdPhotoInputEl.addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f || !currentDetailSession) return;
+    const r = new FileReader();
+    r.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxD = 1200; let w = img.width, h = img.height;
+        if (w > maxD || h > maxD) { if (w > h) { h = Math.round((h * maxD) / w); w = maxD; } else { w = Math.round((w * maxD) / h); h = maxD; } }
+        const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+        currentDetailSession.photoUrl = c.toDataURL('image/jpeg', 0.82);
+        saveState();
+        populateRunDetailModal(currentDetailSession);
+        showToast('✓ Foto ditambahkan');
+      };
+      img.src = r.result;
+    };
+    r.readAsDataURL(f);
+    e.target.value = '';
+  });
+}
+const rdClearPhotoBtnEl = document.getElementById('rdClearPhotoBtn');
+if (rdClearPhotoBtnEl) {
+  rdClearPhotoBtnEl.addEventListener('click', () => {
+    if (!currentDetailSession) return;
+    delete currentDetailSession.photoUrl;
+    saveState();
+    populateRunDetailModal(currentDetailSession);
+    showToast('Foto dihapus');
+  });
+}
+
+registerHardwareBackHandler(() => {
+  const modalOrder = ['prCelebrate', 'shareCardModal', 'syncCodeModal', 'stravaModal', 'settingsModal', 'runDetailModal'];
+  for (const id of modalOrder) {
+    const el = document.getElementById(id);
+    if (el && el.classList.contains('show')) {
+      el.classList.remove('show');
+      return;
+    }
+  }
+  const activeScreen = document.querySelector('.screen.active');
+  if (activeScreen && activeScreen.id !== 'home') {
+    goToScreen('home');
+    return;
+  }
+  if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
+    window.Capacitor.Plugins.App.exitApp();
+  }
+});
+
 const prCelebrateEl = document.getElementById('prCelebrate');
 if (prCelebrateEl) {
   prCelebrateEl.addEventListener('click', (e) => {
@@ -2214,13 +2329,39 @@ let currentCardioType = uiState.cardioType || 'lari_gps';
 const RING_CIRC = 2 * Math.PI * 52;
 document.getElementById('cardioRing').style.strokeDasharray = RING_CIRC + ' ' + RING_CIRC;
 
+let currentLariSubTab = 'track';
+function switchLariSubTab(sub) {
+  currentLariSubTab = sub || 'track';
+  const nav = document.getElementById('lariSubNav');
+  if (nav) nav.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.larisub === currentLariSubTab));
+  const tEl = document.getElementById('lariTrackView');
+  const hEl = document.getElementById('lariHistoryView');
+  const rEl = document.getElementById('lariRecordsView');
+  if (tEl) tEl.style.display = currentLariSubTab === 'track' ? 'block' : 'none';
+  if (hEl) hEl.style.display = currentLariSubTab === 'history' ? 'flex' : 'none';
+  if (rEl) rEl.style.display = currentLariSubTab === 'records' ? 'flex' : 'none';
+  if (currentLariSubTab === 'track' && gpsTracker) requestAnimationFrame(() => gpsTracker.initMap());
+}
+const lariSubNavEl = document.getElementById('lariSubNav');
+if (lariSubNavEl) {
+  lariSubNavEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-larisub]');
+    if (!btn) return;
+    hapticTap('light');
+    switchLariSubTab(btn.dataset.larisub);
+  });
+}
+
 function switchCardioSubView(type) {
   const norm = (type === 'lari' || type === 'gps') ? 'lari_gps' : type;
   currentCardioType = norm; uiState.cardioType = norm;
   const isRun = norm === 'lari_gps';
   document.getElementById('gpsPanel').style.display = isRun ? '' : 'none';
   document.getElementById('manualCardioPanel').style.display = isRun ? 'none' : 'block';
+  const lariSub = document.getElementById('lariSubNav');
+  if (lariSub) lariSub.style.display = isRun ? 'grid' : 'none';
   document.getElementById('cardioTypeSwitch').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c.dataset.type === norm));
+  if (isRun) switchLariSubTab(currentLariSubTab);
   if (isRun && gpsTracker) requestAnimationFrame(() => { gpsTracker.initMap(); warmUpNativeGps(); });
   else if (!isRun) { refreshRingkasFields(); updateDetailLabelButton(); buildDetailRows(3); refreshCardioDisplay(); }
   saveState();

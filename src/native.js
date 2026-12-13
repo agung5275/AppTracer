@@ -20,6 +20,15 @@ export function isNative() {
   return Capacitor.isNativePlatform();
 }
 
+export function registerHardwareBackHandler(handler) {
+  if (!isNative() || typeof handler !== 'function') return;
+  try {
+    App.addListener('backButton', ({ canGoBack }) => {
+      handler(!!canGoBack);
+    });
+  } catch (_) {}
+}
+
 export async function setNativeSystemTheme(isLight) {
   if (!isNative()) return;
   try {
