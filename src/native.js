@@ -102,9 +102,9 @@ export function hasNativeBgGps() {
   return isNative() && Capacitor.isPluginAvailable('VeloxGps');
 }
 
-export async function startNativeBgGps(sport, runType) {
+export async function startNativeBgGps(sport, runType, voiceCoach = true) {
   if (!hasNativeBgGps()) return false;
-  await VeloxGps.startTracking({ sport, runType });
+  await VeloxGps.startTracking({ sport, runType, voiceCoach: !!voiceCoach });
   return true;
 }
 

@@ -24,6 +24,7 @@ public class VeloxGpsPlugin extends Plugin {
         i.setAction(VeloxGpsService.ACTION_START);
         i.putExtra("sport", call.getString("sport", "Run"));
         i.putExtra("runType", call.getString("runType", "Easy Run"));
+        i.putExtra("voiceCoach", Boolean.TRUE.equals(call.getBoolean("voiceCoach", true)));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ctx.startForegroundService(i);
         } else {

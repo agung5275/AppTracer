@@ -213,7 +213,11 @@
               <button class="chip bone" data-sport="Walk"><i class="ph-bold ph-footprints"></i> Jalan</button>
               <button class="chip bone" data-sport="Ride"><i class="ph-bold ph-bicycle"></i> Sepeda</button>
             </div>
-            <button class="link-btn" id="toggleManualRunBtn">+ Catat Manual</button>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="mini-pill-btn on" id="voiceCoachToggleBtn" title="Panduan Suara per 1 KM (RunnerUp)"><i class="ph-bold ph-speaker-high"></i> <span id="voiceCoachLbl">Voice ON</span></button>
+              <button type="button" class="mini-pill-btn" id="bleHrConnectBtn" title="Sambungkan Sensor Detak Jantung BLE"><i class="ph-bold ph-heartbeat"></i> <span id="bleHrLbl">HR</span></button>
+              <button class="link-btn" id="toggleManualRunBtn">+ Manual</button>
+            </div>
           </div>
 
           <!-- Run Workout Type Targets (Easy, Tempo, Interval, Long Run, Recovery, Race) -->
@@ -311,6 +315,24 @@
         <div class="stack" id="lariRecordsView" style="display:none;">
           <div class="section-label" style="margin-top:0;"><span><i class="ph-fill ph-trophy" style="color:#FFC24B;"></i> Rekor Pribadi</span></div>
           <div class="pr-panel" id="prPanel"></div>
+
+          <!-- Runalyze / Jack Daniels VDOT + Peter Riegel Race Predictor -->
+          <div class="section-label"><span><i class="ph-bold ph-chart-line-up" style="color:var(--orange-hi);"></i> VDOT, Prediksi Lomba &amp; Beban Latihan</span></div>
+          <div class="science-panel" id="runSciencePanel"></div>
+
+          <!-- Endurain-Style Running Shoe / Gear Tracker -->
+          <div class="section-label">
+            <span><i class="ph-bold ph-sneaker" style="color:var(--orange-hi);"></i> Sepatu Lari (Gear)</span>
+            <button type="button" class="link-btn" id="toggleAddShoeBtn">+ Tambah Sepatu</button>
+          </div>
+          <div id="addShoeBox" class="card card-tight" style="display:none; background:var(--surface-2); border-color:var(--border-orange);">
+            <div class="input-pair" style="margin-bottom:8px;">
+              <div class="input-box"><div class="ilbl">Nama Sepatu</div><input type="text" id="newShoeName" placeholder="cth: Pegasus 41 / Novablast"></div>
+              <div class="input-box"><div class="ilbl">Batas KM</div><input type="number" id="newShoeMaxKm" value="700" min="100" max="2000" step="50"></div>
+            </div>
+            <button type="button" class="btn btn-orange" id="saveShoeBtn" style="padding:10px;">Simpan Sepatu</button>
+          </div>
+          <div class="stack" id="shoeListPanel"></div>
         </div>
 
         <div class="stack" id="lariHistoryView" style="display:none;">
@@ -892,6 +914,7 @@
           <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
             <button type="button" class="mini-pill-btn" id="rdAddPhotoBtn"><i class="ph-bold ph-camera"></i> + Foto Opsional</button>
             <button type="button" class="mini-pill-btn" id="rdClearPhotoBtn" style="display:none; color:#ff6b6b;"><i class="ph-bold ph-x"></i> Hapus Foto</button>
+            <select id="rdShoeSelect" class="rd-shoe-select" title="Sepatu yang dipakai"><option value="">👟 Pilih Sepatu</option></select>
             <input type="file" id="rdPhotoInput" accept="image/*" style="display:none;">
             <button type="button" class="mini-pill-btn strava" id="rdSavePostBtn" style="margin-left:auto;"><i class="ph-bold ph-check"></i> Simpan</button>
           </div>

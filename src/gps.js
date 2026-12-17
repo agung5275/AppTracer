@@ -683,13 +683,14 @@ export class LiveGpsTracker {
     return true;
   }
 
-  async start() {
+  async start(opts = {}) {
     const ok = await ensureLocationPermission();
     if (!ok) throw new Error('Izin lokasi GPS belum diberikan.');
     this.initMap();
     await hapticTap('medium');
 
     this.state = 'running';
+    this.voiceCoach = opts.voiceCoach !== false;
     this.points = [];
     this.splits = [];
     this.manualLaps = [];
@@ -711,7 +712,7 @@ export class LiveGpsTracker {
     if (this.polyline) this.polyline.setLatLngs([]);
 
     if (hasNativeBgGps()) {
-      await startNativeBgGps(this.sport, this.runType);
+      await startNativeBgGps(this.sport, this.runType, this.voiceCoach !== false);
       this._startBgPolling();
     } else {
       this.watchId = await startGpsWatch((pt) => this._handlePoint(pt), (err) => console.warn('GPS:', err));
@@ -749,7 +750,7 @@ export class LiveGpsTracker {
     this._emit();
   }
 
-  async stopAndCollect(weightKg = 65, profile = null) {
+  async stopAndCollect(weightKg = 65, profile = null, hrStats = null) {
     await hapticTap('success');
     if (hasNativeBgGps()) {
       clearInterval(this.bgSyncInterval);
@@ -790,8 +791,8 @@ export class LiveGpsTracker {
       cadence: this.estimatedCadence(),
       elevGain: Math.round(this.elevGain),
       kcal: this.estimatedKcal(weightKg, profile),
-      avgHr: null,
-      maxHr: null,
+      avgHr: hrStats && hrStats.avgHr ? hrStats.avgHr : null,
+      maxHr: hrStats && hrStats.maxHr ? hrStats.maxHr : null,
       splits: baseSplits,
       points: decimatePoints(this.points, 360),
       stravaSynced: false,

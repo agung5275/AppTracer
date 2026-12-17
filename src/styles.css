@@ -2206,3 +2206,37 @@ body.theme-light .switch.on::after { background: #ffffff; }
 }
 .rd-textarea { resize: vertical; min-height: 58px; line-height: 1.45; }
 
+
+/* ===== Voice Coach, BLE HR, VDOT/Riegel Science & Shoe Gear Tracker ===== */
+.mini-pill-btn.on { background: var(--orange-dim); border-color: var(--border-orange); color: var(--orange-hi); }
+.mini-pill-btn.hr-live { background: rgba(255, 68, 92, 0.16); border-color: rgba(255, 68, 92, 0.48); color: #ff6b7d; }
+.science-panel { display: flex; flex-direction: column; gap: 9px; }
+.sci-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.sci-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  padding: 12px; display: flex; flex-direction: column; gap: 4px;
+}
+.sci-lbl { font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); }
+.sci-big { font-family: var(--font-mono); font-size: 24px; font-weight: 700; color: var(--orange-hi); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.sci-sub { font-size: 11px; color: var(--text-3); line-height: 1.35; }
+.race-pred-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.race-pred-pill {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 13px;
+  padding: 8px 6px; text-align: center;
+}
+.race-pred-pill .rp-d { font-size: 10px; font-weight: 700; color: var(--orange-hi); }
+.race-pred-pill .rp-t { font-family: var(--font-mono); font-size: 12.5px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.shoe-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 12px;
+  display: flex; flex-direction: column; gap: 7px;
+}
+.shoe-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.shoe-name { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+.shoe-def-tag { font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--orange-dim); color: var(--orange-hi); border: 1px solid var(--border-orange); }
+.shoe-bar-track { height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.shoe-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #FF5516, #FFC24B); }
+.shoe-bar-fill.warn { background: #ff5252; }
+.rd-shoe-select {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; outline: none;
+}

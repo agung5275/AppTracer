@@ -60,6 +60,12 @@ import {
 } from './gps.js';
 import { renderMarkdown } from './markdown.js';
 import { generateActivityShareCard } from './shareCard.js';
+import {
+  estimateBestVdotAndPredictions,
+  computeTrainingLoadAcwr,
+  computeShoeStats,
+  BleHeartRateClient
+} from './analytics.js';
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -971,16 +977,61 @@ function renderPersonalRecords(rec) {
     <div class="pr-sum-item"><div class="pr-sum-val">+${Math.round(totalElev)} m</div><div class="pr-sum-lbl">Total Elevasi</div></div>
   </div>`;
   const filled = PR_DEFS.filter((d) => rec[d.key]);
-  if (!filled.length) {
+  if (filled.length) {
+    box.innerHTML = summaryHtml + PR_DEFS.map((d) => {
+      const r = rec[d.key];
+      if (!r) return `<div class="pr-card locked"><i class="ph-bold ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">—</div><div class="pr-date">Belum tercapai</div></div>`;
+      const dt = new Date(r.at);
+      return `<button type="button" class="pr-card" data-prid="${esc(r.id)}"><i class="ph-fill ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">${formatPrValue(d.key, r.value)}</div><div class="pr-date">${esc(r.title || 'Lari')} · ${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]}</div></button>`;
+    }).join('');
+  } else {
     box.innerHTML = summaryHtml + '<div class="pr-empty"><i class="ph-bold ph-trophy"></i> Selesaikan lari pertamamu untuk membuka rekor pribadi.</div>';
-    return;
   }
-  box.innerHTML = summaryHtml + PR_DEFS.map((d) => {
-    const r = rec[d.key];
-    if (!r) return `<div class="pr-card locked"><i class="ph-bold ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">—</div><div class="pr-date">Belum tercapai</div></div>`;
-    const dt = new Date(r.at);
-    return `<button type="button" class="pr-card" data-prid="${esc(r.id)}"><i class="ph-fill ${d.icon} pr-ico"></i><div class="pr-lbl">${d.label}</div><div class="pr-val">${formatPrValue(d.key, r.value)}</div><div class="pr-date">${esc(r.title || 'Lari')} · ${dt.getDate()} ${MONTH_ID_SHORT[dt.getMonth()]}</div></button>`;
-  }).join('');
+
+  // Render Runalyze VDOT + Riegel Race Predictor + Banister TRIMP/ACWR
+  const sciEl = document.getElementById('runSciencePanel');
+  if (sciEl) {
+    const { vdot, sourceTitle, predictions } = estimateBestVdotAndPredictions(gpsSessions);
+    const load = computeTrainingLoadAcwr(gpsSessions, appSettings.age || 28);
+    sciEl.innerHTML = `
+      <div class="sci-grid-2">
+        <div class="sci-card">
+          <div class="sci-lbl">ESTIMASI VDOT</div>
+          <div class="sci-big">${vdot > 0 ? vdot.toFixed(1) : '—'}</div>
+          <div class="sci-sub">${vdot > 0 ? `Dari: ${esc(sourceTitle)}` : 'Lari minimal 1.5 km'}</div>
+        </div>
+        <div class="sci-card">
+          <div class="sci-lbl">BEBAN LATIHAN (ACWR)</div>
+          <div class="sci-big">${load.acwr > 0 ? load.acwr.toFixed(2) : '—'}</div>
+          <div class="sci-sub">${esc(load.status)} · 7h TRIMP ${load.acuteTrimp}</div>
+        </div>
+      </div>
+      ${predictions.length ? `<div class="race-pred-grid">${predictions.map((p) => `<div class="race-pred-pill"><div class="rp-d">PREDIKSI ${p.label}</div><div class="rp-t">${formatDurationHMS(p.sec)}</div></div>`).join('')}</div>` : ''}`;
+  }
+
+  // Render Endurain-style Running Shoe Mileage Tracker
+  const shoeEl = document.getElementById('shoeListPanel');
+  if (shoeEl) {
+    if (!Array.isArray(appSettings.shoes) || !appSettings.shoes.length) {
+      appSettings.shoes = [{ id: 'shoe_default', name: 'Sepatu Utama (Daily)', maxKm: 700, initialKm: 0, isDefault: true }];
+    }
+    const stats = computeShoeStats(appSettings.shoes, gpsSessions);
+    shoeEl.innerHTML = stats.map((sh) => `
+      <div class="shoe-card">
+        <div class="shoe-head">
+          <div class="shoe-name"><i class="ph-fill ph-sneaker" style="color:var(--orange);"></i> ${esc(sh.name)} ${sh.isDefault ? '<span class="shoe-def-tag">DEFAULT</span>' : `<button type="button" class="link-btn" data-shoedef="${esc(sh.id)}" style="font-size:10px;">Jadikan Default</button>`}</div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="mono" style="font-size:12px; font-weight:700;">${sh.usedKm} / ${sh.maxKm} km</span>
+            ${stats.length > 1 ? `<button type="button" class="link-btn" data-shoedel="${esc(sh.id)}" style="color:#ff6b6b;"><i class="ph-bold ph-trash"></i></button>` : ''}
+          </div>
+        </div>
+        <div class="shoe-bar-track"><div class="shoe-bar-fill${sh.retiredSoon ? ' warn' : ''}" style="width:${sh.pct}%"></div></div>
+        <div style="display:flex; justify-content:space-between; font-size:10.5px; color:var(--text-3);">
+          <span>${sh.runCount} sesi tercatat · ${sh.pct}% terpakai</span>
+          <span>${sh.retiredSoon ? '⚠ Waktunya ganti bantalan!' : `Sisa ~${Math.max(0, Math.round(sh.maxKm - sh.usedKm))} km`}</span>
+        </div>
+      </div>`).join('');
+  }
 }
 
 function celebrateNewRecords(prevRec, session) {
@@ -1849,10 +1900,65 @@ if (gpsLapBtnEl) {
   });
 }
 
+let liveBleBpm = 0;
+const bleHrClient = new BleHeartRateClient(
+  (bpm) => {
+    liveBleBpm = bpm;
+    const lbl = document.getElementById('bleHrLbl');
+    if (lbl) lbl.textContent = `${bpm} BPM`;
+  },
+  (st) => {
+    const btn = document.getElementById('bleHrConnectBtn');
+    const lbl = document.getElementById('bleHrLbl');
+    if (btn) btn.classList.toggle('hr-live', !!st.connected);
+    if (lbl) lbl.textContent = st.connected ? (liveBleBpm ? `${liveBleBpm} BPM` : 'HR ON') : 'HR';
+    if (!st.connected) liveBleBpm = 0;
+  }
+);
+
+function syncVoiceCoachBtnUi() {
+  const enabled = appSettings.voiceCoach !== false;
+  const btn = document.getElementById('voiceCoachToggleBtn');
+  const lbl = document.getElementById('voiceCoachLbl');
+  if (btn) btn.classList.toggle('on', enabled);
+  if (lbl) lbl.textContent = enabled ? 'Voice ON' : 'Voice OFF';
+}
+syncVoiceCoachBtnUi();
+
+const voiceCoachBtnEl = document.getElementById('voiceCoachToggleBtn');
+if (voiceCoachBtnEl) {
+  voiceCoachBtnEl.addEventListener('click', () => {
+    hapticTap('light');
+    appSettings.voiceCoach = !(appSettings.voiceCoach !== false);
+    saveState();
+    syncVoiceCoachBtnUi();
+    showToast(appSettings.voiceCoach ? '🔊 Voice Coach per 1 KM aktif' : '🔇 Voice Coach dimatikan');
+  });
+}
+
+const bleHrBtnEl = document.getElementById('bleHrConnectBtn');
+if (bleHrBtnEl) {
+  bleHrBtnEl.addEventListener('click', async () => {
+    hapticTap('light');
+    if (bleHrBtnEl.classList.contains('hr-live')) {
+      bleHrClient.disconnect();
+      showToast('Sensor HR BLE diputus');
+      return;
+    }
+    try {
+      const name = await bleHrClient.connect();
+      showToast(`♥ Terhubung: ${name}`);
+    } catch (err) {
+      showToast(err.message || 'Gagal menyambung HR Sensor BLE');
+    }
+  });
+}
+
 document.getElementById('gpsStartBtn').addEventListener('click', async () => {
   try {
     requestBatteryOptExemption();
-    await gpsTracker.start();
+    bleHrClient.resetStats();
+    await gpsTracker.start({ voiceCoach: appSettings.voiceCoach !== false });
     document.getElementById('gpsControlsIdle').style.display = 'none';
     document.getElementById('gpsControlsActive').style.display = 'flex';
     document.getElementById('gpsPauseBtn').innerHTML = '<i class="ph-fill ph-pause"></i> Jeda';
@@ -1863,7 +1969,14 @@ document.getElementById('gpsPauseBtn').addEventListener('click', async () => {
   else if (gpsTracker.state === 'paused') { await gpsTracker.resume(); document.getElementById('gpsPauseBtn').innerHTML = '<i class="ph-fill ph-pause"></i> Jeda'; }
 });
 document.getElementById('gpsStopBtn').addEventListener('click', async () => {
-  const session = await gpsTracker.stopAndCollect(getLastKnownField('weight', selectedDate) || 65, { age: appSettings.age, gender: appSettings.gender });
+  const hrStats = bleHrClient.getStats();
+  const session = await gpsTracker.stopAndCollect(
+    getLastKnownField('weight', selectedDate) || 65,
+    { age: appSettings.age, gender: appSettings.gender },
+    hrStats
+  );
+  const defShoe = Array.isArray(appSettings.shoes) ? appSettings.shoes.find((x) => x.isDefault) : null;
+  if (defShoe && session.sport === 'Run') session.shoeId = defShoe.id;
   document.getElementById('gpsControlsIdle').style.display = 'flex';
   document.getElementById('gpsControlsActive').style.display = 'none';
   const prevPr = computePersonalRecords(gpsSessions);
@@ -1984,9 +2097,15 @@ function populateRunDetailModal(s) {
   if (clearPhotoBtn) clearPhotoBtn.style.display = s.photoUrl ? 'inline-flex' : 'none';
   const titleIn = document.getElementById('rdTitleInput');
   const capIn = document.getElementById('rdCaptionInput');
+  const shoeSel = document.getElementById('rdShoeSelect');
   const editor = document.getElementById('rdPostEditor');
   if (titleIn) titleIn.value = s.title || '';
   if (capIn) capIn.value = s.caption || '';
+  if (shoeSel) {
+    const shoesList = Array.isArray(appSettings.shoes) ? appSettings.shoes : [];
+    const activeShoeId = s.shoeId || (shoesList.find((x) => x.isDefault) || {}).id || '';
+    shoeSel.innerHTML = `<option value="">👟 Pilih Sepatu</option>` + shoesList.map((sh) => `<option value="${esc(sh.id)}"${activeShoeId === sh.id ? ' selected' : ''}>👟 ${esc(sh.name)}</option>`).join('');
+  }
   if (editor) editor.style.display = 'none';
   document.getElementById('rdDist').innerHTML = `${(s.distanceKm || 0).toFixed(2)}<span>KM</span>`;
   document.getElementById('rdTime').textContent = formatDurationHMS(s.durationSec || 0);
@@ -2100,12 +2219,58 @@ if (rdSavePostBtnEl) {
     if (!currentDetailSession) return;
     const t = (document.getElementById('rdTitleInput').value || '').trim();
     const c = (document.getElementById('rdCaptionInput').value || '').trim();
+    const shId = (document.getElementById('rdShoeSelect') && document.getElementById('rdShoeSelect').value) || '';
     if (t) currentDetailSession.title = t;
     currentDetailSession.caption = c;
+    if (shId) currentDetailSession.shoeId = shId;
     saveState();
     populateRunDetailModal(currentDetailSession);
     renderGpsSessions();
     showToast('✓ Postingan aktivitas disimpan');
+  });
+}
+
+const toggleAddShoeBtnEl = document.getElementById('toggleAddShoeBtn');
+if (toggleAddShoeBtnEl) {
+  toggleAddShoeBtnEl.addEventListener('click', () => {
+    const b = document.getElementById('addShoeBox');
+    if (b) b.style.display = b.style.display === 'none' ? 'block' : 'none';
+  });
+}
+const saveShoeBtnEl = document.getElementById('saveShoeBtn');
+if (saveShoeBtnEl) {
+  saveShoeBtnEl.addEventListener('click', () => {
+    const name = (document.getElementById('newShoeName').value || '').trim();
+    const maxKm = Math.max(100, parseFloat(document.getElementById('newShoeMaxKm').value) || 700);
+    if (!name) { showToast('Masukkan nama sepatu'); return; }
+    if (!Array.isArray(appSettings.shoes)) appSettings.shoes = [];
+    appSettings.shoes.push({ id: 'shoe_' + Date.now(), name, maxKm, initialKm: 0, isDefault: appSettings.shoes.length === 0 });
+    document.getElementById('newShoeName').value = '';
+    document.getElementById('addShoeBox').style.display = 'none';
+    saveState();
+    renderPersonalRecords(computePersonalRecords(gpsSessions));
+    showToast(`✓ Sepatu "${name}" ditambahkan`);
+  });
+}
+const shoeListPanelEl = document.getElementById('shoeListPanel');
+if (shoeListPanelEl) {
+  shoeListPanelEl.addEventListener('click', (e) => {
+    const defBtn = e.target.closest('[data-shoedef]');
+    const delBtn = e.target.closest('[data-shoedel]');
+    if (defBtn && Array.isArray(appSettings.shoes)) {
+      const id = defBtn.dataset.shoedef;
+      appSettings.shoes.forEach((sh) => { sh.isDefault = sh.id === id; });
+      saveState();
+      renderPersonalRecords(computePersonalRecords(gpsSessions));
+      showToast('✓ Sepatu default diperbarui');
+    } else if (delBtn && Array.isArray(appSettings.shoes)) {
+      const id = delBtn.dataset.shoedel;
+      appSettings.shoes = appSettings.shoes.filter((sh) => sh.id !== id);
+      if (appSettings.shoes.length && !appSettings.shoes.some((s) => s.isDefault)) appSettings.shoes[0].isDefault = true;
+      saveState();
+      renderPersonalRecords(computePersonalRecords(gpsSessions));
+      showToast('Sepatu dihapus');
+    }
   });
 }
 const rdAddPhotoBtnEl = document.getElementById('rdAddPhotoBtn');

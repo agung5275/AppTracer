@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.speech.tts.TextToSpeech;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -104,7 +105,18 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
     private SensorManager sensorManager;
     private Sensor stepSensor;
     private Sensor accelSensor;
+    private Sensor pressureSensor;
     private boolean hasHardwareStep = false;
+    private boolean hasBarometer = false;
+    private Double baroSmoothedAlt = null;
+    private Double baroAnchorAlt = null;
+    private Double gpsAltAnchor = null;
+    private double elevLoss = 0;
+
+    // RunnerUp-style Voice Coach (TextToSpeech Audio Cues)
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private boolean voiceCoachEnabled = true;
     private final ArrayDeque<Long> stepTimestamps = new ArrayDeque<>();
     private int stepsSinceLastGps = 0;
     private int liveCadenceSpm = 0;
@@ -129,8 +141,22 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         if (sensorManager != null) {
             stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
             accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            pressureSensor = sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE);
             hasHardwareStep = stepSensor != null;
+            hasBarometer = pressureSensor != null;
         }
+        try {
+            tts = new TextToSpeech(this, status -> {
+                if (status == TextToSpeech.SUCCESS) {
+                    int r = tts.setLanguage(new Locale("id", "ID"));
+                    if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts.setLanguage(Locale.getDefault());
+                    }
+                    tts.setSpeechRate(1.02f);
+                    ttsReady = true;
+                }
+            });
+        } catch (Exception ignored) {}
         tickerHandler = new Handler(Looper.getMainLooper());
         fusedCallback = new LocationCallback() {
             @Override
@@ -151,6 +177,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
             if (sport == null) sport = "Run";
             runType = intent.getStringExtra("runType");
             if (runType == null) runType = "Easy Run";
+            if (intent.hasExtra("voiceCoach")) voiceCoachEnabled = intent.getBooleanExtra("voiceCoach", true);
             startSession();
         } else if (ACTION_PAUSE.equals(action)) {
             pauseSession();
@@ -192,7 +219,11 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         resumedAt = startedAt;
         distanceKm = 0;
         elevGain = 0;
+        elevLoss = 0;
         smoothedAlt = null;
+        baroSmoothedAlt = null;
+        baroAnchorAlt = null;
+        gpsAltAnchor = null;
         currentSpeedKmh = 0;
         kalmanVariance = -1;
         kalmanLastMs = 0;
@@ -222,6 +253,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         registerMotionSensors();
         startTicker();
         persistSnapshot(true);
+        speakCue("Lari dimulai. Mode " + runType);
     }
 
     private void pauseSession() {
@@ -234,6 +266,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         unregisterMotionSensors();
         updateNotification();
         persistSnapshot(true);
+        speakCue("Lari dijeda");
     }
 
     private void resumeSession() {
@@ -249,6 +282,7 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         registerMotionSensors();
         updateNotification();
         persistSnapshot(true);
+        speakCue("Lari dilanjutkan");
     }
 
     private void stopSession() {
@@ -338,6 +372,9 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
             if (!hasHardwareStep && accelSensor != null) {
                 sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
             }
+            if (pressureSensor != null) {
+                sensorManager.registerListener(this, pressureSensor, SensorManager.SENSOR_DELAY_NORMAL);
+            }
         } catch (Exception ignored) {}
     }
 
@@ -347,11 +384,35 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         }
     }
 
+    private void speakCue(String text) {
+        if (!voiceCoachEnabled || !ttsReady || tts == null || text == null || text.isEmpty()) return;
+        try {
+            tts.speak(text, TextToSpeech.QUEUE_ADD, null, "velox_" + System.currentTimeMillis());
+        } catch (Exception ignored) {}
+    }
+
     @Override
     public void onSensorChanged(SensorEvent event) {
         if (!isRunning || isPaused || event == null) return;
         long now = System.currentTimeMillis();
-        if (event.sensor.getType() == Sensor.TYPE_STEP_DETECTOR) {
+        if (event.sensor.getType() == Sensor.TYPE_PRESSURE) {
+            float baroAlt = SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, event.values[0]);
+            if (baroSmoothedAlt == null) {
+                baroSmoothedAlt = (double) baroAlt;
+                baroAnchorAlt = baroSmoothedAlt;
+            } else {
+                baroSmoothedAlt = baroSmoothedAlt * 0.88 + baroAlt * 0.12;
+                double d = baroSmoothedAlt - baroAnchorAlt;
+                if (d >= 1.5 && d < 25.0) {
+                    elevGain += d;
+                    baroAnchorAlt = baroSmoothedAlt;
+                } else if (d <= -1.5 && d > -25.0) {
+                    elevLoss += Math.abs(d);
+                    baroAnchorAlt = baroSmoothedAlt;
+                }
+            }
+            smoothedAlt = baroSmoothedAlt;
+        } else if (event.sensor.getType() == Sensor.TYPE_STEP_DETECTOR) {
             recordStep(now);
         } else if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER && !hasHardwareStep) {
             double mag = Math.sqrt(
@@ -570,30 +631,42 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
             double emaAlpha = (liveCadenceSpm >= 172 || Math.abs(targetSpeed - currentSpeedKmh) > 2.4) ? 0.58 : 0.34;
             currentSpeedKmh = currentSpeedKmh > 0 ? (currentSpeedKmh * (1.0 - emaAlpha) + targetSpeed * emaAlpha) : targetSpeed;
 
-            // EMA elevation smoothing with 1.5m hysteresis
-            if (loc.hasAltitude()) {
+            // OpenTracks-style deadband elevation tracking (prefers barometer, falls back to 1.5m hysteresis GPS)
+            if (loc.hasAltitude() && !hasBarometer) {
                 double rawAlt = loc.getAltitude();
-                if (smoothedAlt == null) smoothedAlt = rawAlt;
-                else {
-                    double prevAlt = smoothedAlt;
-                    smoothedAlt = prevAlt * 0.75 + rawAlt * 0.25;
-                    double delta = smoothedAlt - prevAlt;
-                    if (delta > 0.35 && delta < 12.0) elevGain += delta;
+                if (smoothedAlt == null) {
+                    smoothedAlt = rawAlt;
+                    gpsAltAnchor = rawAlt;
+                } else {
+                    smoothedAlt = smoothedAlt * 0.82 + rawAlt * 0.18;
+                    if (gpsAltAnchor == null) gpsAltAnchor = smoothedAlt;
+                    double delta = smoothedAlt - gpsAltAnchor;
+                    if (delta >= 1.5 && delta < 20.0) {
+                        elevGain += delta;
+                        gpsAltAnchor = smoothedAlt;
+                    } else if (delta <= -1.5 && delta > -20.0) {
+                        elevLoss += Math.abs(delta);
+                        gpsAltAnchor = smoothedAlt;
+                    }
                 }
             }
 
             if (distanceKm >= nextSplitKm) {
                 long nowElapsed = getElapsedMs();
                 long splitMs = Math.max(1000L, nowElapsed - lastSplitElapsedMs);
+                long splitSec = Math.round(splitMs / 1000.0);
                 double elevDelta = (lastSplitAlt != null && smoothedAlt != null) ? (smoothedAlt - lastSplitAlt) : 0;
                 try {
                     JSONObject sp = new JSONObject();
                     sp.put("km", nextSplitKm);
-                    sp.put("timeSec", Math.round(splitMs / 1000.0));
-                    sp.put("paceSec", Math.round(splitMs / 1000.0));
+                    sp.put("timeSec", splitSec);
+                    sp.put("paceSec", splitSec);
                     sp.put("elevDelta", Math.round(elevDelta));
                     splitsArr.put(sp);
                 } catch (Exception ignored) {}
+                long pMin = splitSec / 60;
+                long pRem = splitSec % 60;
+                speakCue("Kilometer " + nextSplitKm + " selesai. Pace " + pMin + " menit " + pRem + " detik per kilometer.");
                 nextSplitKm++;
                 lastSplitElapsedMs = nowElapsed;
                 lastSplitAlt = smoothedAlt;
@@ -756,6 +829,9 @@ public class VeloxGpsService extends Service implements LocationListener, Sensor
         stopTicker();
         releaseWakeLock();
         ioExecutor.shutdown();
+        if (tts != null) {
+            try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {}
+        }
         super.onDestroy();
     }
 
